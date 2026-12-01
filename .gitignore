@@ -1,0 +1,99 @@
+# Android and Gradle artifacts
+.gradle/
+build/
+**/build/
+.kotlin/
+**/.cxx/
+app/.externalNativeBuild/
+app/release/
+
+# Artefacts
+*.cla*/
+.mcp.json
+
+# Android Studio and IntelliJ
+.idea/
+*.iml
+captures/
+
+# VS Code workspace metadata
+.vscode/
+
+# Local machine settings
+local.properties
+
+# Release signing material. Never commit the upload key or its passwords.
+keystore.properties
+*.jks
+*.keystore
+
+# Build outputs and packaged binaries
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Native and symbol artifacts
+*.so
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+
+# NCNN vendored static libs are required for CMake to link.
+# Whitelist the prebuilt arm64-v8a archives so they ship in the repo
+# (~15 MB, well inside GitHub's per-file/per-repo soft limits).
+!app/src/main/cpp/ncnn/lib/**/*.a
+
+# Python virtual environments and caches
+.venv/
+venv/
+env/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+
+# Logs and temp files
+*.log
+*.tmp
+*.temp
+warnings.txt
+Info.txt
+reference/*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local-only workspace archive
+archive_local/
+
+# Training generated artifacts and local datasets
+training/dataset/
+training/raw_frames/
+training/videos/
+training/outputs/
+training/export/
+training/export
+
+# Model and checkpoint artifacts generated during training
+training/**/*.pt
+training/**/*.pth
+training/**/*.onnx
+training/**/*.bin
+training/**/*.param
+
+# Unnecessary MD files
+CLAU*.md
+LOO*.md
+
+# Local notes that are not published
+docs/deferred.md
+
+# Build outputs kept outside the tree
+deliver/

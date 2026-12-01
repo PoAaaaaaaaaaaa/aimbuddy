@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Overlay permission for drawing over other apps -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+
+    <!-- Foreground service for screen capture -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <!-- The root route's foreground type; see the AssistService declaration. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+
+    <!-- Android 13+: lets the notification with the Stop button be shown -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
+    <!-- Network access for GitHub-backed model store -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+
+    <!-- Lets the app hand a downloaded update of itself to the system's installer -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+
+    <!-- Optional non-root input backend (Shizuku) -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
+
+    <!--
+      Since Android 11 an app sees only the packages it names here or has dealt with. Shizuku has dealt with
+      this app only once it is running, so without this the app could not tell that Shizuku is installed
+      (and offer to open it) at the very moment the player needs to start it.
+    -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api"/>
+    </queries>
+
+    <!-- Vulkan GPU feature — optional so the app still runs on devices without Vulkan -->
+    <uses-feature android:name="android.hardware.vulkan.level" android:version="1" android:required="false"/>
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="false"/>
+
+    <!-- OpenGL ES 3.1 required for the overlay renderer -->
+    <uses-feature android:glEsVersion="0x00030001" android:required="true"/>
+
+    <!--
+      The touch helper (libaimtouch.so) is a program, not a library: it has to exist as a real file
+      in the app's native library directory so that Shizuku or root can run it. The build makes that
+      happen with packaging.jniLibs.useLegacyPackaging = true in app/build.gradle.
+    -->
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:localeConfig="@xml/locales_config"
+        android:theme="@style/Theme.AimBuddy"
+        android:hardwareAccelerated="true">
+
+        <!--
+          The GPU delegate of LiteRT, which can run a .tflite model, needs the phone's OpenCL
+          library. Since Android 12 an app may load such a vendor library only if it names it here.
+          These are the names the delegate tries; none is required, so the app installs on every phone.
+        -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false"/>
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false"/>
+        <uses-native-library android:name="libOpenCL-car.so" android:required="false"/>
+        <uses-native-library android:name="libvndksupport.so" android:required="false"/>
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density|fontScale">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+
+        <!-- Runs the assist: capture, detection, the overlay and the touch helper. -->
+        <!--
+          Two foreground service types, because the two capture routes need different ones. `mediaProjection` is what
+          the projection route declares, and the system refuses startForeground with it unless a projection has been
+          granted. The root helper does not use a projection at all, and on Android 14+ declaring only
+          `mediaProjection` meant the root route could not be started without a screen capture permission it never
+          used — the dialog appeared, the player had to allow it, and nothing on the root path read it.
+          `specialUse` covers the root route: the service is a long-running one doing work the system has no other
+          category for. Both are declared here and the service asks for the one its route needs.
+        -->
+        <service
+            android:name=".AssistService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="reads the display through a root helper to drive an aim overlay" />
+        </service>
+
+        <!-- Hears back from the system's installer about an update of the app. -->
+        <receiver
+            android:name=".update.InstallResultReceiver"
+            android:exported="false" />
+
+        <!-- Opens the app again once an update has replaced it. -->
+        <receiver
+            android:name=".update.AppUpdatedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Remembers the language the player picked in the app on Android 12 and older. -->
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true" />
+        </service>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
+    </application>
+
+</manifest>

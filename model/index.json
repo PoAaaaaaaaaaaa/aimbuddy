@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "models": [
+    {
+      "id": "aimbuddy-general",
+      "title": "AimBuddy General",
+      "description": "Finds players in Android and PC shooters, first and third person, and leaves out your own character.",
+      "author": "AimBuddy",
+      "version": 2,
+      "param": {
+        "path": "aimbuddy-general/model.param",
+        "size": 26381,
+        "sha256": "fcd5aa28c45e87c19f7187abfa44670c775432c6df52b3adc74d7f1e31190b08"
+      },
+      "bin": {
+        "path": "aimbuddy-general/model.bin",
+        "size": 9577420,
+        "sha256": "535a497c27e72c3ae7a02c703a415e22b6e2a3d555bf5225af398f3c5797d1fd"
+      },
+      "profile": {
+        "path": "aimbuddy-general/model.json",
+        "size": 254,
+        "sha256": "431fc039ddad148f9042284de64cd7198b27054918e1074ce60467571551b0ed"
+      }
+    }
+  ]
+}
