@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -174,9 +175,18 @@ TEST(ring_never_tears_a_frame_between_two_threads) {
             reader.release();
         }
     });
+    std::atomic<int> droppedByWriter{0};
     std::thread producer([&] {
         for (int i = 1; i <= 20000; ++i) {
             uint8_t* frame = writer.beginFrame(i);
+            if (frame == nullptr) {
+                // Every slot is still in use. The ring's contract is that the frame is dropped rather than written
+                // over one the consumer is reading — that is what keeps a frame from tearing — so a busy ring is a
+                // reason to skip this frame, not a failure.
+                droppedByWriter.fetch_add(1, std::memory_order_relaxed);
+                std::this_thread::yield();
+                continue;
+            }
             std::memset(frame, static_cast<uint8_t>(i & 0xFF), static_cast<size_t>(side) * side * 4);
             writer.publish();
         }
@@ -187,4 +197,9 @@ TEST(ring_never_tears_a_frame_between_two_threads) {
 
     CHECK(torn.load() == 0);
     CHECK(seen.load() > 0);
+    // Dropping is allowed and expected on a ring this busy; tearing is not. Both counters are reported so a run that
+    // dropped everything cannot pass by having nothing to check.
+    std::printf("    (%d frames dropped by the writer, %d read, %d torn)\n", droppedByWriter.load(), seen.load(),
+                torn.load());
+    CHECK(seen.load() + droppedByWriter.load() > 0);
 }

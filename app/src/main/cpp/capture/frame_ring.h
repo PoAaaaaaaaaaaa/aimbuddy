@@ -159,17 +159,61 @@ public:
         const uint64_t published = header_->published.load(std::memory_order_relaxed);
         const uint64_t consumed = header_->consumed.load(std::memory_order_acquire);
         const int32_t reading = header_->readingSlot.load(std::memory_order_acquire);
-        // Two slots are off limits: the newest one, which the consumer has not taken yet, and the one it is reading
-        // right now. With three slots that leaves exactly one, which is why the ring has three.
+
+        // Which slot may be written.
+        //
+        // A slot is free only if the frame it holds is one the consumer has finished with. Every frame numbered
+        // `consumed + 1` to `published` is either being read or waiting to be read, so its slot is off limits. With
+        // three slots that range is at most two wide, which is why the ring has three.
+        //
+        // Skipping only `newest` and `reading` was not enough, and the gap between them is what tore frames. The
+        // consumer's `take()` reads `published` and then writes `readingSlot`; between those two statements the
+        // producer can publish a newer frame and pick a slot. If it picks the one the consumer has just taken, it
+        // writes pixels the consumer is reading — and the sequence check in `take()` does not save it, because that
+        // check happens before the pixels are handed out.
         const uint32_t newest = published == 0 ? UINT32_MAX : static_cast<uint32_t>(published % header_->slotCount);
-        uint32_t chosen = static_cast<uint32_t>((published + 1) % header_->slotCount);
+        int32_t free = -1;
         for (uint32_t attempt = 0; attempt < header_->slotCount; ++attempt) {
             const uint32_t candidate = static_cast<uint32_t>((published + 1 + attempt) % header_->slotCount);
-            if (candidate != newest && static_cast<int32_t>(candidate) != reading) {
-                chosen = candidate;
+            if (candidate == newest || static_cast<int32_t>(candidate) == reading) {
+                continue;
+            }
+            bool holdsUnread = false;
+            for (uint64_t frame = consumed + 1; frame <= published; ++frame) {
+                if (static_cast<uint32_t>(frame % header_->slotCount) == candidate) {
+                    holdsUnread = true;
+                    break;
+                }
+            }
+            if (!holdsUnread) {
+                free = static_cast<int32_t>(candidate);
                 break;
             }
         }
+        if (free < 0) {
+            // Every slot is in use, and the producer must still make progress: nothing tells the writer when a reader
+            // that is inside a frame will finish, so waiting would stop the capture outright. The frame the consumer
+            // has *not* taken yet is given up on instead — that slot is overwritten and that frame is never seen. The
+            // one it is reading right now is never touched, which is the whole point.
+            //
+            // This is the same rule the app's mailbox follows: a slow consumer costs frames, never freshness, and
+            // never the frame it is in the middle of reading.
+            const uint32_t oldestUnread = static_cast<uint32_t>((consumed + 1) % header_->slotCount);
+            const uint32_t next = static_cast<uint32_t>((published + 1) % header_->slotCount);
+            // Whichever of the two candidates is not the slot being read. If both are — which would mean the ring is
+            // smaller than two frames, a configuration format() refuses — the frame is refused rather than written
+            // over the one in use.
+            if (oldestUnread != static_cast<uint32_t>(reading) && oldestUnread != newest) {
+                free = static_cast<int32_t>(oldestUnread);
+            } else if (next != static_cast<uint32_t>(reading)) {
+                free = static_cast<int32_t>(next);
+            } else {
+                header_->dropped.fetch_add(1, std::memory_order_relaxed);
+                return nullptr;   // the only free-looking slot is the one being read: refuse rather than tear it
+            }
+            header_->dropped.fetch_add(1, std::memory_order_relaxed);
+        }
+        const uint32_t chosen = static_cast<uint32_t>(free);
         if (published > 0 && published - consumed >= header_->slotCount) {
             header_->dropped.fetch_add(1, std::memory_order_relaxed);
         }
@@ -279,15 +323,22 @@ public:
             return nullptr;
         }
         const uint32_t index = static_cast<uint32_t>(published % header_->slotCount);
+        // Claim the slot *before* looking at it, not after.
+        //
+        // The other order leaves a window: the writer reads `readingSlot`, finds it empty, and is free to pick this
+        // slot while this thread is still deciding whether the frame is complete. Claiming first closes the window —
+        // from the moment the index is known, the writer will not touch it — and a claim that turns out to be for a
+        // frame the writer moved on from is simply released again below.
+        header_->readingSlot.store(static_cast<int32_t>(index), std::memory_order_release);
         const RingSlotHeader* slotHeader = reinterpret_cast<const RingSlotHeader*>(
             data_ + static_cast<size_t>(index) * header_->slotStride);
         if (slotHeader->sequence != published) {
-            return nullptr;   // the writer moved on between the two reads; try again next frame
+            // The writer moved on between the two reads. Give the slot back and try again next frame.
+            header_->readingSlot.store(RingHeader::kNoSlot, std::memory_order_release);
+            return nullptr;
         }
         taken_ = published;
         index_ = index;
-        // Tell the writer which slot is now off limits before handing the pixels out.
-        header_->readingSlot.store(static_cast<int32_t>(index), std::memory_order_release);
         if (captureNs != nullptr) {
             *captureNs = slotHeader->captureNs;
         }

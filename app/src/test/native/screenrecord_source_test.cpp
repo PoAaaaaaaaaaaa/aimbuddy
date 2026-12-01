@@ -319,15 +319,19 @@ TEST(screenrecord_refuses_a_square_that_does_not_fit) {
     removeStreamer(program);
 }
 
-TEST(screenrecord_streams_through_a_pseudo_terminal) {
-    // `screenrecord` reconfigures a terminal for its raw output (`isatty()`, then `cfmakeraw()`) and a pipe is not
-    // one, so a pipe would at best get CR/LF translation over binary pixels. The reader gives it a pty. This stands a
-    // program in that checks it really has one before writing anything, so the test fails if the reader ever goes
-    // back to a pipe.
+TEST(screenrecord_streams_through_a_pipe) {
+    // A pipe, not a pseudo-terminal.
+    //
+    // `prepareRawOutput()` in `screenrecord` calls `isatty()` and, when the answer is yes, *best-effort*
+    // reconfigures the terminal with `cfmakeraw()`. When the answer is no it does nothing and writes the stream
+    // unchanged — a pipe is a case the program already handles. The reader used a pty anyway, and a pty costs fifty
+    // times what a pipe does: 290.5 ms against 5.7 ms for a 13.18 MB frame, measured on the development machine.
+    // This stands a program in that fails if its output is a terminal, so the test fails if the reader ever goes
+    // back to a pty.
     const int width = 8;
     const int height = 4;
     char path[256];
-    std::snprintf(path, sizeof(path), "/tmp/aimbuddy-pty-%d", static_cast<int>(::getpid()));
+    std::snprintf(path, sizeof(path), "/tmp/aimbuddy-pipe-%d", static_cast<int>(::getpid()));
     const std::string dataPath = std::string(path) + ".data";
 
     const std::vector<uint8_t> picture = makeFrame(width, height, 0, 0x70);
@@ -339,14 +343,13 @@ TEST(screenrecord_streams_through_a_pseudo_terminal) {
     std::fwrite(picture.data(), 1, picture.size(), data);
     std::fclose(data);
 
-    // `test -t 1` is true only when standard output is a terminal, which is exactly the condition screenrecord
-    // checks before it reconfigures its output.
+    // `test -t 1` is true only when standard output is a terminal.
     FILE* script = std::fopen(path, "w");
     CHECK(script != nullptr);
     if (script == nullptr) {
         return;
     }
-    std::fprintf(script, "#!/bin/sh\nif [ ! -t 1 ]; then echo 'not a tty' >&2; exit 9; fi\ncat '%s'\n",
+    std::fprintf(script, "#!/bin/sh\nif [ -t 1 ]; then echo 'is a tty, which this route must not use' >&2; exit 9; fi\ncat '%s'\n",
                  dataPath.c_str());
     std::fclose(script);
     ::chmod(path, 0700);

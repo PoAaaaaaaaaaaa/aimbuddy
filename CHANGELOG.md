@@ -4,6 +4,69 @@ All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://k
 
 ## Unreleased
 
+### Fixed — the root route reads the stream through a pipe, not a terminal
+
+The streaming capture used a pseudo-terminal, on the belief that `screenrecord` refuses to write its raw frames
+anywhere else. It does not: `prepareRawOutput()` calls `isatty()` and, when the answer is yes, *best-effort*
+reconfigures the terminal with `cfmakeraw()`; when the answer is no it does nothing and writes the stream unchanged. A
+pipe is the case the program already handles.
+
+The cost of getting this wrong was measured, moving a 13.18 MB frame on the development machine:
+
+| transport | per frame | throughput |
+|---|---|---|
+| pty | 290.5 ms | 45 MB/s |
+| pipe | 5.7 ms | 2324 MB/s |
+
+Fifty-one times slower. That put a hard ceiling of about 3.4 frames a second on the whole capture route no matter what
+else was tuned, and it is the reason the root route read as a high ceiling with low throughput: the ceiling was real,
+and it was this line. A pty copies every byte through the line discipline and wakes the reader for each chunk; a pipe
+is a ring buffer between two file descriptors.
+
+The square is also read in chunks of a few rows rather than a row at a time. The row-at-a-time version was written to
+avoid holding a whole frame, and it made 3200 `read()` calls per frame on a 1440-pixel-wide display — where the cost of
+a `read` is the syscall and the wake-up, not the bytes, so it was slower than the version it replaced while looking
+like an optimisation.
+
+### Fixed — the aim was led by the picture's age twice
+
+`PlayerInput::frameAgeS` was added to the camera's delay when projecting where to aim, but the frame's age was already
+in the projection: a track's filters describe the instant of its last detection, which is the frame's *capture* time,
+so `snapshot(nowNs)` projects forward by exactly that age on its own. The result was a target projected twice as far
+into the future as it should have been.
+
+Measured on a target running at 900 px/s on a 30 Hz capture: 11.9 px of final error with no frame age, 45.7 px with a
+0.10 s frame age — and 45.7 px again at 0.29 s, the two being identical because both requests had run into
+`maxExtrapolateNs` and been cut to the same 150 ms. A double-counted lead does not merely fail to help: the crosshair is
+driven to where the target will not be, and the feedback then chases that place. The lead is now the camera's delay
+alone, and the age is the tracker's business.
+
+### Fixed — the capture ring could tear a frame
+
+`RingWriter::beginFrame` skipped only the newest slot and the one being read. That is not enough: `RingReader::take`
+read `published` and then wrote `readingSlot`, and in the gap between those two statements the writer could publish a
+newer frame and pick the slot the reader had just chosen — writing pixels the reader was in the middle of copying.
+The sequence check in `take` did not save it, because that check happens before the pixels are handed out.
+
+Two changes. The reader now claims the slot *before* inspecting it, which closes the window. The writer now treats
+every frame numbered between `consumed` and `published` as off limits, not just the newest, and when no slot is free it
+gives up on the oldest frame the reader has not taken rather than ever touching the one it is inside. The counter
+`dropped` says how often that happened.
+
+This was intermittent — about one run in six of `ring_never_tears_a_frame_between_two_threads` — and it had been
+intermittent since the ring was written. Fifteen consecutive runs now report 0 torn frames.
+
+### Changed — a far target is aimed at as closely as a near one
+
+The head point sits a tenth of the way down the box, with a floor of `kMinAimInsetPx` = 3 px so it does not land on the
+ground above a small figure. On a 24 px box that floor is 12% of the body, and the crosshair lands on the ground above
+the head about as often as on it — which is what "not precise at distance" looks like from the player's side.
+
+The floor is now a share of the box as well as a fixed number of pixels, so it stays on the figure at every size.
+Measured in the simulator across four target sizes (220, 90, 44 and 24 px tall), the final error in body heights is
+0.002, 0.012, 0.035 and 0.072 — the last being the detector's own 2 px of box jitter expressed as a share of a 24 px
+figure, which no aim can beat.
+
 ### Changed — the shipped model is Robot Range V6
 
 V5 only learned a teammate when the game drew a **filled silhouette**. In real matches the marker is often a faint

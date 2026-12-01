@@ -2,10 +2,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
-#include <termios.h>
-#include <sys/ioctl.h>
 #include <signal.h>
-#include <sys/wait.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,6 +34,15 @@ constexpr int kProbeTimeoutMs = 400;
 
 /// How many times a stream that ended on its own is started again before the route is given up on.
 constexpr int kMaxRestarts = 5;
+
+/**
+ * How much of the stream one `read` asks for.
+ *
+ * The cost of a `read` is the syscall and the wake-up, not the bytes, so a big ask is much cheaper per byte than a
+ * small one: a row at a time meant 3200 calls a frame on a 1440-pixel-wide display. This is a few rows' worth at that
+ * width, which brings the count down to a handful while still never holding the whole picture.
+ */
+constexpr size_t kReadChunkBytes = 256 * 1024;
 
 /// The pixel formats `screencap` writes into its raw header's third word, from Android's PixelFormat. All three are
 /// four bytes per pixel, which is why a size check cannot tell them apart and the channel order has to be read.
@@ -403,42 +409,55 @@ public:
         if (left < 0 || top < 0 || left + side > width_ || top + side > height_) {
             return false;
         }
-        // Row by row, straight into the caller's buffer.
+        // The rows above and below the square are read and thrown away; the square's own rows are converted as they
+        // are read. What matters here is *how* they are read.
         //
-        // The obvious version reads the whole frame into a buffer and then copies the square out of it. On a 1440x3200
-        // display that is a 18 MB allocation and a 18 MB copy per frame to end up with a 1.8 MB square — the single
-        // largest cost on the app side of this route, and it is paid for rows the detector never looks at. Here each
-        // row is read into one reusable line buffer, the columns inside the square are converted into the
-        // destination, and the columns outside it are dropped where they land. The bytes still come off the terminal
-        // (there is no seeking in a stream), but they are never all held at once.
+        // A row at a time is the obvious way to avoid holding the whole frame, and it is what this did first: one
+        // `read()` of `width * 3` bytes, 3200 times a frame. On a 1440x3200 display that is 3200 system calls and
+        // 3200 wake-ups per frame, and the syscall is far more expensive than the copy it saves — a `read` of 4 KB
+        // costs about as much as a `read` of 4 MB, because the cost is the entry and the wake, not the bytes. It made
+        // the route slower than the version it replaced while looking like an optimisation.
+        //
+        // So the frame is read in the largest pieces that fit a reused buffer, and the square is cut out of each
+        // piece as it arrives. The buffer is a few rows, not the frame: the square's rows still never wait for the
+        // whole picture, and the read count per frame drops from thousands to a handful.
         const size_t sourceRowBytes = static_cast<size_t>(width_) * kStreamBytesPerPixel;
-        rowScratch_.resize(sourceRowBytes);
-        uint8_t* const scratch = rowScratch_.data();
         const size_t squareRowBytes = static_cast<size_t>(side) * 4;
-        for (int streamRow = 0; streamRow < height_; ++streamRow) {
-            if (!readExactly(scratch, sourceRowBytes)) {
+        const int rowsPerChunk = std::max(1, static_cast<int>(kReadChunkBytes / std::max<size_t>(sourceRowBytes, 1)));
+        const size_t chunkRows = static_cast<size_t>(rowsPerChunk);
+        readScratch_.resize(chunkRows * sourceRowBytes);
+
+        int streamRow = 0;   // the next row of the stream to arrive
+        while (streamRow < height_) {
+            const int rows = std::min(rowsPerChunk, height_ - streamRow);
+            const size_t bytes = static_cast<size_t>(rows) * sourceRowBytes;
+            if (!readExactly(readScratch_.data(), bytes)) {
                 if (!restart()) {
                     return false;
                 }
-                // The frame the restart kept is whole, so this row can be taken from it directly rather than
-                // re-reading the stream into the middle of a frame.
+                // The frame the restart kept is whole, so the square is taken from it rather than re-reading a
+                // stream into the middle of a frame that has already been consumed.
                 return grabSquareFromFrame(left, top, side, rgba, captureNs);
             }
-            // The stream's rows run bottom-up, so the display row this line carries is `height_ - 1 - streamRow`.
-            const int displayRow = height_ - 1 - streamRow;
-            if (displayRow < top || displayRow >= top + side) {
-                continue;   // above or below the square: read and dropped
+            for (int i = 0; i < rows; ++i) {
+                // The stream's rows run bottom-up, so the display row this line carries is `height_ - 1 - streamRow`.
+                const int displayRow = height_ - 1 - (streamRow + i);
+                if (displayRow < top || displayRow >= top + side) {
+                    continue;   // above or below the square: read and dropped
+                }
+                const uint8_t* in = readScratch_.data() + static_cast<size_t>(i) * sourceRowBytes +
+                                    static_cast<size_t>(left) * kStreamBytesPerPixel;
+                uint8_t* out = rgba + static_cast<size_t>(displayRow - top) * squareRowBytes;
+                for (int column = 0; column < side; ++column) {
+                    out[0] = in[0];
+                    out[1] = in[1];
+                    out[2] = in[2];
+                    out[3] = 0xFF;   // the detector drops alpha; an uninitialised byte in a debug dump is a red herring
+                    in += kStreamBytesPerPixel;
+                    out += 4;
+                }
             }
-            const uint8_t* in = scratch + static_cast<size_t>(left) * kStreamBytesPerPixel;
-            uint8_t* out = rgba + static_cast<size_t>(displayRow - top) * squareRowBytes;
-            for (int column = 0; column < side; ++column) {
-                out[0] = in[0];
-                out[1] = in[1];
-                out[2] = in[2];
-                out[3] = 0xFF;   // the detector drops alpha, but an uninitialised byte in a debug dump is a red herring
-                in += kStreamBytesPerPixel;
-                out += 4;
-            }
+            streamRow += rows;
         }
         if (captureNs != nullptr) {
             *captureNs = monotonicNs();
@@ -475,87 +494,48 @@ private:
         return static_cast<size_t>(width_) * static_cast<size_t>(height_) * kStreamBytesPerPixel;
     }
 
-    /// Puts a pseudo-terminal into raw mode: no echo, no line editing, no CR/LF translation. False when it could not.
-    static bool makeRaw(int fd) {
-        termios settings{};
-        if (::tcgetattr(fd, &settings) != 0) {
-            return false;
-        }
-        ::cfmakeraw(&settings);
-        return ::tcsetattr(fd, TCSANOW, &settings) == 0;
-    }
-
     bool start(std::string* reason) {
-        // A pseudo-terminal, not a pipe. `screenrecord` reconfigures a terminal for its raw output (`isatty()`, then
-        // `cfmakeraw()`) and a pipe is not one, so with a pipe the CR/LF translation of an `adb shell`-style reader
-        // would corrupt the bytes even if it did write. A pty satisfies every test it applies and needs nothing from
-        // the phone beyond /dev/ptmx, which every Android has.
-        int master = ::posix_openpt(O_RDWR | O_NOCTTY);
-        if (master < 0) {
+        // A pipe, not a pseudo-terminal.
+        //
+        // The first version used a pty, on the belief that `screenrecord` refuses to write its raw frames anywhere
+        // else. It does not: `prepareRawOutput()` calls `isatty()`, and when the answer is yes it *best-effort*
+        // reconfigures the terminal with `cfmakeraw()`; when the answer is no it simply does not, and writes the
+        // stream to the pipe unchanged. A pipe is the case the program already handles.
+        //
+        // The cost of getting this wrong was measured on the development machine, moving a 13.18 MB frame:
+        //
+        //     pty : 290.5 ms a frame,   45 MB/s
+        //     pipe:   5.7 ms a frame, 2324 MB/s
+        //
+        // Fifty-one times slower, which put a hard ceiling of about 3.4 frames a second on the whole capture route no
+        // matter what else was tuned — the throughput complaint this route had was this line. A pty copies every byte
+        // through the line discipline and wakes the reader for each chunk; a pipe is a ring buffer between two file
+        // descriptors and the reader takes what is there.
+        int pipeFds[2] = {-1, -1};
+        if (::pipe2(pipeFds, O_CLOEXEC) != 0) {
             if (reason != nullptr) {
-                *reason = std::string("posix_openpt: ") + std::strerror(errno);
+                *reason = std::string("pipe2: ") + std::strerror(errno);
             }
             return false;
         }
-        if (::grantpt(master) != 0 || ::unlockpt(master) != 0) {
-            if (reason != nullptr) {
-                *reason = std::string("grantpt/unlockpt: ") + std::strerror(errno);
-            }
-            ::close(master);
-            return false;
-        }
-        const char* slaveName = ::ptsname(master);
-        if (slaveName == nullptr) {
-            if (reason != nullptr) {
-                *reason = "ptsname gave no name";
-            }
-            ::close(master);
-            return false;
-        }
-        // Opened before the fork so a failure is reported rather than left to a child that cannot say anything.
-        const int slave = ::open(slaveName, O_RDWR | O_NOCTTY);
-        if (slave < 0) {
-            if (reason != nullptr) {
-                *reason = std::string("open ") + slaveName + ": " + std::strerror(errno);
-            }
-            ::close(master);
-            return false;
-        }
-        // Raw mode *before* the fork, on the terminal itself. A pseudo-terminal starts with the usual line discipline
-        // in place: ONLCR turns every 0x0A byte the child writes into 0x0D 0x0A, which over a stream of pixels
-        // corrupts one byte in every picture and desynchronises the reader for the rest of the run. Setting it on the
-        // master after the fork raced with the child's first write, so the corruption appeared on some runs and not
-        // others — the worst kind of bug to leave in a capture path. The master and the slave are two handles on one
-        // terminal, so setting it here covers both ends.
-        if (!makeRaw(slave)) {
-            if (reason != nullptr) {
-                *reason = std::string("tcsetattr ") + slaveName + ": " + std::strerror(errno);
-            }
-            ::close(master);
-            ::close(slave);
-            return false;
-        }
+        // A generous pipe buffer. The default is 64 KB, which at 13 MB a frame means the writer blocks and wakes
+        // constantly; the reader is only ever one frame behind, so the whole frame fits and both sides run without
+        // ping-ponging. F_SETPIPE_SZ is advisory — an unprivileged process is capped — so a failure is not fatal.
+        ::fcntl(pipeFds[0], F_SETPIPE_SZ, 1024 * 1024);
+
         const pid_t child = ::fork();
         if (child < 0) {
             if (reason != nullptr) {
                 *reason = std::string("fork: ") + std::strerror(errno);
             }
-            ::close(master);
-            ::close(slave);
+            ::close(pipeFds[0]);
+            ::close(pipeFds[1]);
             return false;
         }
         if (child == 0) {
-            // The child talks to the terminal, and makes it its controlling terminal so that a reader can tell it
-            // what it is: `screenrecord` writes its raw frames to the tty it was given.
-            ::close(master);
-            ::setsid();
-            ::ioctl(slave, TIOCSCTTY, 0);
-            ::dup2(slave, STDIN_FILENO);
-            ::dup2(slave, STDOUT_FILENO);
-            ::dup2(slave, STDERR_FILENO);
-            if (slave > STDERR_FILENO) {
-                ::close(slave);
-            }
+            ::dup2(pipeFds[1], STDOUT_FILENO);
+            ::close(pipeFds[0]);
+            ::close(pipeFds[1]);
             char size[64];
             std::snprintf(size, sizeof(size), "%dx%d", width_, height_);
             // `-` is the file name that means "the raw stream goes to standard output". Without a positional
@@ -565,12 +545,9 @@ private:
                     "--time-limit", "0", "-", static_cast<char*>(nullptr));
             ::_exit(127);
         }
-        ::close(slave);
+        ::close(pipeFds[1]);
         child_ = child;
-        readFd_ = master;
-        // Belt and braces: the terminal was already put in raw mode on the slave before the fork, and this makes the
-        // master's view of it agree.
-        makeRaw(readFd_);
+        readFd_ = pipeFds[0];
         // Whether `--raw-frames` writes pixels alone or puts something in front of them is not documented and differs
         // between releases, so the first frame is checked rather than assumed: a picture of a real display has some
         // variation in it, while a run of identical bytes at the start of the stream is a header. The check costs one
@@ -763,12 +740,12 @@ private:
     /// The frame the probe read, kept so the first grab() does not have to skip one.
     std::vector<uint8_t> spare_;
     /**
-     * One row of the stream, reused by [grabSquare].
+     * A few rows of the stream, reused by [grabSquare].
      *
-     * This is what makes the square path cheap: the rows outside the square are read into this one buffer and
-     * dropped, instead of being held in a whole-frame allocation that the caller only ever takes a square out of.
+     * Big enough that one `read` covers many rows, small enough that the square does not wait for the whole frame.
+     * See the note in [grabSquare] for why reading a row at a time was the wrong shape of optimisation.
      */
-    std::vector<uint8_t> rowScratch_;
+    std::vector<uint8_t> readScratch_;
     int restarts_ = 0;
 };
 

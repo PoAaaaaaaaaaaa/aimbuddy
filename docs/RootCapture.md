@@ -79,10 +79,28 @@ own uid with mode `0600`, so nothing else on the phone can read it.
 
 Settings → Detection → **Read the screen with**:
 
-- **Automatic** — tries root, falls back to the projection, and logs why when it does.
+- **Automatic** — tries root, falls back to the projection, and logs why when it does. It always asks for the screen
+  capture permission, because it can fall back and a fallback with no permission to fall back on is a start that fails
+  for a reason the player did not cause.
 - **Screen capture** — never tries root.
 - **Root helper** — tries root and, if it fails, reports the failure instead of silently falling back. A player who
   pinned the choice should be told it is not working.
+
+**The root route does not ask for a screen capture permission, because it does not use one.** The helper reads the
+display as root; there is no projection, and on Android 14+ a foreground service declaring `mediaProjection` cannot
+even start without one. So the service declares `mediaProjection|specialUse`, asks for the type its route needs, and
+the start flow skips the dialog entirely when the settings pin the route to root and root is granted. A pinned-root run
+that then finds the helper unusable reports the helper's own reason rather than a permission the player was never
+shown.
+
+| Route | Foreground service type | Screen capture dialog |
+|---|---|---|
+| Projection | `mediaProjection` | yes |
+| Root, pinned | `specialUse` | no |
+| Automatic | `specialUse` while trying root, `mediaProjection` once it falls back | yes |
+
+The type is decided before the notification is shown and re-declared if the route changes under it, because
+`startForeground` with a type the run cannot justify throws rather than being ignored.
 
 The fallback logs through `Log.w(TAG, ...)` with `TAG = "RootCapture"` or `"AssistService"`, and the reason is shown
 in the assist's failure state when the route was pinned.
@@ -90,13 +108,34 @@ in the assist's failure state when the route was pinned.
 ## What the helper does per frame
 
 ```
-screencap --raw ──► whole display (RGBA) ──► crop the region ──► ring slot ──► publish
+screenrecord --raw-frames ──► RGB rows, bottom-up ──► the square's rows ──► ring slot ──► publish
 ```
 
-The crop is row by row, straight into the shared slot: no intermediate buffer, no scaling. The region is chosen once
-at start — the detector's square, centred by default, or the one the app asks for — and recorded in the ring header
-so the app maps a box back to the screen with the same numbers the helper cropped with, rather than recomputing a
-region that could come out differently.
+The square is read row by row straight into the shared slot's pixels: the rows above and below it come off the
+terminal and are dropped where they land, never held. No intermediate buffer, no scaling — one row's worth of scratch
+is the whole of the helper's working memory. The region is chosen once at start — the detector's square, centred by
+default, or the one the app asks for — and recorded in the ring header so the app maps a box back to the screen with
+the same numbers the helper cropped with, rather than recomputing a region that could come out differently.
+
+`screenrecord` is started once and writes frames for as long as it runs, which is why the route no longer costs a
+process per picture. Three things about it are not in its help text, and each one, got wrong, is a route that produces
+nothing at all or nothing usable:
+
+| What | Why it matters |
+|---|---|
+| It needs a file name. | `main()` ends with `if (optind != argc - 1) { usage; return 2; }`. With no positional argument it prints its usage and exits before a single frame. It is given `-`, the one name that means "the raw stream goes to standard output". |
+| A frame is **three** bytes a pixel. | `FrameOutput::copyFrame` reads GL_RGBA, then runs `reduceRgbaToRgb` over the buffer before writing. A frame is `width * height * 3` bytes of RGB. Reading at a stride of four desynchronises on frame one and every picture after it is noise. |
+| The rows run **bottom-up**. | `Program::blit` is called with `invert = true`, so the first row written is the bottom row of the display. The square's rows are therefore taken from the other end; a reader that does not flip feeds the detector an upside-down picture, which runs, finds nothing where the player is looking, and says nothing about why. |
+
+The pseudo-terminal is put into raw mode **before** the fork, on the terminal itself. A pty starts with the usual line
+discipline in place, and ONLCR turns every `0x0A` byte the child writes into `0x0D 0x0A`: one corrupted byte in every
+picture, and a reader desynchronised for the rest of the run. Setting it on the master after the fork raced with the
+child's first write, so the corruption appeared on some runs and not others.
+
+The frame-rate cap is 60, not 12. Twelve was chosen when every frame cost a `screencap` process; the streaming route
+starts no process per frame, so the cap was not a limit on what the phone could do but on what the route was allowed
+to do. It is a cap and not a promise: the helper publishes what it can produce, and the ring's `dropped` counter says
+how much of it the app did not reach.
 
 ## What was wrong with the first version
 

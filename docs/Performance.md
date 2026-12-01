@@ -16,6 +16,20 @@ What AimBuddy costs a phone, how to read the numbers it shows, and what to do wh
 
 The capture hands each frame to the detector through a mailbox that keeps only the newest one. If the detector is still busy when the next frame arrives, the older frame is replaced. The targets AimBuddy reports are therefore never older than one detection, whatever the phone's speed, and a slow phone sees fewer updates a second instead of a growing delay.
 
+## The CPU and the network work on different frames
+
+A frame goes through the detector in three steps: resize and normalise the square (CPU), run the model (whatever
+processor was chosen), decode the answer into boxes (CPU again). On a phone those cost roughly 1 : 10 : 1. Run back
+to back, as they used to be, that means the CPU is idle for the whole inference and the network is idle for both ends
+of it, and each frame waits for the one before it to finish completely.
+
+They now run on two threads. While the model works on frame N, the CPU prepares frame N+1 and decodes the answer for
+frame N-1. The newest frame is still what gets detected — a slow phone still drops frames rather than falling behind —
+so this does not raise the frame rate. What it shortens is the age of each result, which is the number the aim has to
+compensate for: the two ends of the pipeline no longer queue behind the middle. The log line `The network runs on its
+own thread` means the split is in use; `one thread (no overlap on this path)` in the periodic statistics means it is
+not, which is the case for the colour detector, a test scene, and a phone where the second thread could not start.
+
 ## CPU or GPU
 
 When the assist starts, the model is timed on the CPU and on the GPU (Vulkan), three warm-up runs and twelve timed ones each, and the median counts. The GPU is used only if it takes less than 80% of the CPU's time, because the game needs the GPU too. The GPU must also give the CPU's answer to a test picture (the values of the two outputs, sorted, within 5% of the CPU's range at 64 ranks, and none that is not a number), or the CPU is used; the log says `The GPU's answer matches the CPU's` or `does not match`. A phone without a working Vulkan driver uses the CPU.

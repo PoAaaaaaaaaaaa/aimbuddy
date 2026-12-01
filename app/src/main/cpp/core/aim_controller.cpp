@@ -697,11 +697,24 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
         return false;
     }
 
-    // Where that target will be when a move made now takes effect. Two things are ahead of that moment and both have
-    // to be counted: the picture the boxes came from is already `frameAgeS` old, and the camera takes `delayS` to show
-    // a finger move. Leaving the first out is aiming where the target was rather than where it is going, and it costs
-    // a runner about a third of a body on the per-picture root route.
-    const float leadS = response.delayS + std::max(0.0f, frameAgeS_);
+    // Where that target will be when a move made now takes effect.
+    //
+    // Only the camera's delay belongs here. The frame's age is *already* accounted for, and adding it was a bug that
+    // made the aim worse the older the picture was:
+    //
+    //   - a track's filters describe the instant of its last detection, `stateNs`, which is the frame's *capture*
+    //     time, not the moment its boxes arrived;
+    //   - `snapshot(nowNs)` therefore projects the track forward by `nowNs - stateNs` on its own, and that difference
+    //     *is* the frame age;
+    //   - so asking for `nowNs + delayS + frameAgeS` projected the target twice as far into the future as it should
+    //     have been.
+    //
+    // The measurement that found it: a target running at 900 px/s, on a 30 Hz capture, went from 11.9 px of final
+    // error with no frame age to 45.7 px with a 0.10 s frame age — and 45.7 px again at 0.29 s, the two values being
+    // identical because both requests had run into `maxExtrapolateNs` and been cut to the same 150 ms. A double-counted
+    // lead does not merely fail to help; the crosshair is driven to a place the target will not be, and the feedback
+    // then chases that place.
+    const float leadS = std::max(0.0f, response.delayS);
     const int64_t delayNs = static_cast<int64_t>(leadS * 1e9f);
     const int futureCount = tracker.snapshot(nowNs + delayNs, futureViews_.data(), kMaxTracks);
     const TrackView* body = &nowViews_[chosen];

@@ -728,18 +728,25 @@ TEST(dead_zone_shrinks_with_the_target_so_a_distant_one_is_aimed_at_as_closely) 
 }
 
 TEST(a_stale_picture_puts_the_aim_ahead_of_where_the_target_is_drawn) {
-    // The boxes come from a picture that is already some time old. Aiming at where that picture shows the target is
-    // aiming behind it, and the older the picture the further behind: on the per-picture root route a frame costs
-    // about a tenth of a second, which a runner covers a third of a body in. The aim must be projected past the
-    // picture's age as well as past the camera's own delay.
-    const auto errorWithAge = [](float frameAgeS) {
+    // The boxes come from a picture that is already some time old, and aiming at where that picture shows the target
+    // is aiming behind it. The aim has to be projected past the picture's age.
+    //
+    // That projection happens in the tracker, not in the controller: a track's filters describe the instant of its
+    // last detection, which is the frame's *capture* time, so `snapshot(nowNs)` already projects the track forward by
+    // exactly the frame's age. This test therefore delivers the same target twice — once with the controller stepped
+    // as the frame arrives, once with it stepped sixty milliseconds later — and checks that the aim is further ahead
+    // in the second case. What the controller must not do is add the age again on top of that; doing so projected a
+    // runner twice as far as it should and was measurably worse (11.9 px of final error became 45.7 px on a target at
+    // 900 px/s). `a_picture_age_is_not_counted_twice` pins that down.
+    const auto errorWithArrival = [](int64_t captureToArrivalMs) {
         AimSettings settings = baseSettings();
         settings.zone = AimZone::kCenter;
         CameraMotion motion;
         AimController controller(settings, &motion);
         Tracker tracker;
         const ModelProfile profile = ModelProfile::defaultsFor(1);
-        // A target running to the right at 300 px/s, fed as a sequence of frames.
+        // A target running to the right at 300 px/s, captured as a sequence of frames. The frame's capture time is
+        // what the tracker is given; how late the controller looks is what makes the picture stale.
         for (int64_t atMs = 0; atMs <= 200; atMs += 33) {
             const float x = 600.0f + 300.0f * static_cast<float>(atMs) * 1e-3f;
             Detection d;
@@ -751,17 +758,13 @@ TEST(a_stale_picture_puts_the_aim_ahead_of_where_the_target_is_drawn) {
             tracker.update(&d, 1, atMs * kMs, nullptr);
         }
         controller.setCrosshair(760.0f, 540.0f);   // inside the field of view, so the target is taken
-        PlayerInput player;
-        player.frameAgeS = frameAgeS;
-        // Two steps: the first gives the tracker a second sample to measure a speed from, which is what the projection
-        // needs. Without a speed there is nothing to project and the age changes nothing.
-        controller.step(200 * kMs, tracker, profile, player);
-        // The error is measured against the aim point; a larger frame age must make the controller aim further to
-        // the right, so the error from a crosshair on the right shrinks.
+        // Stepped this long after the last frame was captured: that difference is the picture's age, and it is the
+        // whole of what the projection has to work from.
+        controller.step((200 + captureToArrivalMs) * kMs, tracker, profile, PlayerInput());
         return controller.telemetry().errorX;
     };
-    const float fresh = errorWithAge(0.0f);
-    const float stale = errorWithAge(0.06f);
+    const float fresh = errorWithArrival(0);
+    const float stale = errorWithArrival(60);
     // The target runs to the right of the crosshair, so the error is negative. A stale picture projects the aim
     // further right, which makes that error smaller in size — the aim has moved towards where the target is going.
     // Sixty milliseconds at 300 px/s is 18 px, and that is what the difference has to be.
@@ -770,4 +773,41 @@ TEST(a_stale_picture_puts_the_aim_ahead_of_where_the_target_is_drawn) {
     CHECK(stale > fresh);                 // less far to the left: closer to the target's future place
     CHECK(stale - fresh > 12.0f);         // and by about the distance it covers in that time
     CHECK(stale - fresh < 24.0f);
+}
+
+TEST(a_picture_age_is_not_counted_twice) {
+    // The frame age can reach the aim twice over, and that is easy to get wrong: once through the capture time the
+    // track is built from, and again through `PlayerInput::frameAgeS`. The second must add nothing, because
+    // `snapshot(nowNs)` has already projected the track forward by the picture's age.
+    //
+    // A target at 900 px/s, looked at sixty milliseconds after its frame was captured: the aim must be the same
+    // whether or not the controller is told about the age, because the tracker already knows it.
+    const auto errorWithToldAge = [](float toldAgeS) {
+        AimSettings settings = baseSettings();
+        settings.zone = AimZone::kCenter;
+        CameraMotion motion;
+        AimController controller(settings, &motion);
+        Tracker tracker;
+        const ModelProfile profile = ModelProfile::defaultsFor(1);
+        for (int64_t atMs = 0; atMs <= 200; atMs += 33) {
+            const float x = 600.0f + 900.0f * static_cast<float>(atMs) * 1e-3f;
+            Detection d;
+            d.x = x - 30.0f;
+            d.y = 450.0f;
+            d.width = 60.0f;
+            d.height = 180.0f;
+            d.score = 0.9f;
+            tracker.update(&d, 1, atMs * kMs, nullptr);
+        }
+        controller.setCrosshair(900.0f, 540.0f);
+        PlayerInput player;
+        player.frameAgeS = toldAgeS;
+        // Stepped 60 ms after the last capture: the picture is old, and the tracker works that out by itself.
+        controller.step(260 * kMs, tracker, profile, player);
+        return controller.telemetry().errorX;
+    };
+    const float notTold = errorWithToldAge(0.0f);
+    const float told = errorWithToldAge(0.06f);
+    // Told or not, the same answer: the age is the tracker's business, and adding it again would move the aim.
+    CHECK_NEAR(told, notTold, 1.0f);
 }

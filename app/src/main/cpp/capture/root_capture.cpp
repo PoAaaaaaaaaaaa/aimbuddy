@@ -202,8 +202,11 @@ void RootCapture::captureLoop() {
         const int64_t grabStartNs = monotonicNs();
         uint8_t* slot = writer.beginFrame(0);
         if (slot == nullptr) {
-            running_.store(false, std::memory_order_release);
-            return;
+            // Every slot is still in use by the app: this frame is dropped rather than written over one it is reading.
+            // A slow reader costs updates, never a torn picture — and a dropped frame is not a reason to stop, so this
+            // waits a moment and tries the next one instead of ending the run.
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
         }
         if (!source_->grabSquare(region_.x, region_.y, region_.side, slot, &captureNs)) {
             // A frame that could not be read is not fatal: the display may be turning, or the child may have been

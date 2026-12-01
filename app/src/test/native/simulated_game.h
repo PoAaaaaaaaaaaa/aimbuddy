@@ -83,6 +83,14 @@ public:
         Human human{};                                           ///< A person steering the camera by hand towards the target.
         std::vector<Path> others{};                              ///< More enemies, each the path of its head in the world, seen like the target.
         float mergeRate = 0.0f;                                  ///< Chance, per frame, that two enemies whose boxes overlap come as one box round both.
+        /**
+         * How tall the target's box is on screen, in pixels.
+         *
+         * This is what "distance" means to everything downstream: the aim point's inset, the dead zone and the
+         * tracker's motion model are all in box heights. A figure 180 px tall is close; 24 px is the far side of a
+         * street, and the cases that fail at distance are the ones with a small box.
+         */
+        float targetHeightPx = 180.0f;
     };
 
     /// What the controller believes before it has measured anything.
@@ -102,6 +110,15 @@ public:
         tracker_.setEgoMotion(&motion_);
         profile_ = ModelProfile::defaultsFor(1);
     }
+
+    /**
+     * Tells the controller how old the picture behind the newest boxes is, the way the app does.
+     *
+     * The aim projects past this as well as past the camera's delay, so a slow capture does not leave the crosshair
+     * behind a runner. It is a separate knob from `detectionLatencyMs`, which is when the boxes arrive: this is how
+     * stale the picture they were read from already was when it was taken.
+     */
+    void setFrameAgeS(float seconds) { frameAgeS_ = seconds; }
 
     /// Runs for `seconds`; calls onSample(tSeconds, errorX, errorY) once a millisecond.
     void run(float seconds, const std::function<void(float, float, float)>& onSample) {
@@ -176,7 +193,7 @@ public:
                     continue;
                 }
                 const double distance = std::hypot(views[i].centerX - centerX, views[i].centerY - centerY);
-                if (distance <= kOnTargetPx) {
+                if (distance <= onTargetPx()) {
                     if (distance < nearest) {
                         nearest = distance;
                         nearestView = &views[i];
@@ -243,15 +260,30 @@ public:
 private:
     static constexpr float kCrosshairX = 1200.0f;
     static constexpr float kCrosshairY = 540.0f;
-    static constexpr float kBoxWidth = 60.0f;
-    static constexpr float kBoxHeight = 180.0f;
+    /// The box's height on screen: what "distance" means to the aim, the dead zone and the motion model.
+    float boxHeight() const { return truth_.targetHeightPx; }
+
+    /**
+     * The box's width, which follows its height.
+     *
+     * A person does not get wider as they get further away — both dimensions shrink together, and the ratio of a
+     * standing figure's box stays where it is. This used to be a constant 60 px, which meant a target 44 px tall had
+     * a box wider than it was tall, and every consumer of the box shape read that as "this figure is crouching,
+     * lying down, or only its head and shoulders are visible". The aim then put its point in the middle of the box
+     * instead of near the head, and the test that measures distance accuracy was measuring that mistake rather than
+     * the aim's.
+     */
+    float boxWidth() const { return truth_.targetHeightPx / kStandingHeightToWidth; }
     static constexpr int kControlPeriodMs = 8;      // 125 Hz
     static constexpr int64_t kStartMs = 1000;       // the clock starts well after zero, like the steady clock does
+    float frameAgeS_ = 0.0f;                        // how old the picture behind the newest boxes is
 
     /// A drawn box counts as seen when it is at least this opaque, and as on the target within this many pixels of its centre.
     static constexpr float kDrawnOpacity = 0.6f;
-    static constexpr double kOnTargetPx = 0.6 * kBoxHeight;
+    double onTargetPx() const { return 0.6 * static_cast<double>(boxHeight()); }
     static constexpr int kRefreshMs = 16;           // the screen refreshes about every 16 ms
+    /// How much taller than wide a standing figure's box is, at any distance.
+    static constexpr float kStandingHeightToWidth = 3.0f;
 
     struct PendingMotion { int64_t startNs; float dx, dy; };
     struct PendingFrame {
@@ -275,7 +307,7 @@ private:
     /// Centre of the target's box as it appears on screen at the current moment.
     void targetCenterOnScreen(float* x, float* y) const {
         aimPointOnScreen(x, y);
-        *y += 0.4f * kBoxHeight;
+        *y += 0.4f * boxHeight();
     }
 
     void applyDueCameraMotion(int64_t nowNs) {
@@ -350,11 +382,11 @@ private:
         Detection target;
         const float score = static_cast<float>(0.5 + 0.45 * random_.uniform());
         const float cx = x + static_cast<float>(random_.gaussian(truth_.noisePx));
-        const float cy = y + 0.4f * kBoxHeight + static_cast<float>(random_.gaussian(truth_.noisePx));
-        target.x = cx - kBoxWidth * 0.5f;
-        target.y = cy - kBoxHeight * 0.5f;
-        target.width = kBoxWidth * static_cast<float>(1.0 + random_.gaussian(0.04));
-        target.height = kBoxHeight * static_cast<float>(1.0 + random_.gaussian(0.04));
+        const float cy = y + 0.4f * boxHeight() + static_cast<float>(random_.gaussian(truth_.noisePx));
+        target.x = cx - boxWidth() * 0.5f;
+        target.y = cy - boxHeight() * 0.5f;
+        target.width = boxWidth() * static_cast<float>(1.0 + random_.gaussian(0.04));
+        target.height = boxHeight() * static_cast<float>(1.0 + random_.gaussian(0.04));
         if (truth_.shownShareAt) {
             // Low cover hides the body from the feet up: the box keeps its top edge and covers what is left in view.
             target.height *= std::clamp(truth_.shownShareAt(seconds), 0.05f, 1.0f);
@@ -381,9 +413,9 @@ private:
                 continue;
             }
             const float centerX = headX + cameraX_ + static_cast<float>(random_.gaussian(truth_.noisePx));
-            const float centerY = headY + cameraY_ + 0.4f * kBoxHeight + static_cast<float>(random_.gaussian(truth_.noisePx));
-            const float width = kBoxWidth * static_cast<float>(1.0 + random_.gaussian(0.04));
-            const float height = kBoxHeight * static_cast<float>(1.0 + random_.gaussian(0.04));
+            const float centerY = headY + cameraY_ + 0.4f * boxHeight() + static_cast<float>(random_.gaussian(truth_.noisePx));
+            const float width = boxWidth() * static_cast<float>(1.0 + random_.gaussian(0.04));
+            const float height = boxHeight() * static_cast<float>(1.0 + random_.gaussian(0.04));
             frame->detections.push_back(makeFalseDetection(centerX, centerY, width, height, 0.5f, 0.95f));
         }
         std::vector<Detection>& boxes = frame->detections;
@@ -476,7 +508,9 @@ private:
     }
 
     void runController(int64_t nowNs) {
-        const AimOutput out = controller_.step(nowNs, tracker_, profile_, PlayerInput());
+        PlayerInput player;
+        player.frameAgeS = frameAgeS_;
+        const AimOutput out = controller_.step(nowNs, tracker_, profile_, player);
         if (out.action == AimAction::kTouchDown) {
             fingerX_ = out.x;
             fingerY_ = out.y;
