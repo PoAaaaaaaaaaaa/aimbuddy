@@ -26,12 +26,29 @@ constexpr int kGpuTypeCpu = 3;
 constexpr float kProbeGrey = 0.45f;
 
 /// Options that suit both backends: low memory, half precision where the hardware allows it.
+/**
+ * The options both backends run with.
+ *
+ * Two of these are worth explaining, because the obvious settings are the slow ones on ARM:
+ *
+ * - `use_fp16_arithmetic` is **off**. On x86 it is a win; on ARM there is no fp16 arithmetic unit that ncnn can use
+ *   for it, so it falls back to converting to and from fp32 around every operation. Turning it on makes the network
+ *   slower, not faster, and by a lot — it is one of the reasons a 0.58 GFLOP model was taking 44 ms on a 3.3 GHz core.
+ *   `use_fp16_storage` and `use_fp16_packed` stay on: those are about how weights and buffers are *held*, which ARM
+ *   does support and which halves the memory traffic.
+ * - `lightmode` is **off**. It frees intermediate buffers as soon as they are no longer needed, which saves memory on
+ *   a one-shot run and costs a malloc/free per layer on every frame of a live one. This network runs at a fixed input
+ *   size for as long as the assist is on, so keeping the buffers is strictly better.
+ *
+ * The rest are the fast paths: Winograd and sgemm convolutions, the packed layout the NEON kernels want, and
+ * flushing denormals, which are rare in this data and expensive to handle.
+ */
 void applyCommonOptions(ncnn::Option& opt) {
-    opt.lightmode = true;
+    opt.lightmode = false;
     opt.use_packing_layout = true;
     opt.use_fp16_packed = true;
     opt.use_fp16_storage = true;
-    opt.use_fp16_arithmetic = true;
+    opt.use_fp16_arithmetic = false;
     opt.use_sgemm_convolution = true;
     opt.use_winograd_convolution = true;
     opt.openmp_blocktime = kSpinWaitMs;

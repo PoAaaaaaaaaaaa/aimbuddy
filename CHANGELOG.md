@@ -4,6 +4,39 @@ All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://k
 
 ## Unreleased
 
+### Fixed — the recording size is only scaled when the saving is worth the resampling
+
+`screenrecord` was told to record at `modelSize / regionSide` of the display whenever that was below 1.0. At the
+defaults — a 400 px square against a 384 px input — that is 0.96, so the display was recorded at 1536x2458, the square
+came back at 384 px, and this side scaled it **up** to 400 px with nearest neighbour. The detector then scaled it down
+to 384 again.
+
+Three resamplings for a 4% size difference, one of them nearest-neighbour, to save 8% of a readback. The picture is
+damaged and nothing is gained — and a model fed a picture that has been through that stops finding what it should,
+which is what "the model is not recognising anything" was.
+
+The scale now only engages below 0.75, where the recorded area is at most 56% of the display's and the saving is
+nearly half. `--no-scaled-record` still turns it off entirely for measuring.
+
+### Fixed — NCNN's options were set the slow way round for ARM
+
+Two options in `applyCommonOptions` were costing more than everything else put together:
+
+- `use_fp16_arithmetic` was **on**. On ARM there is no fp16 arithmetic unit ncnn can use for it, so every operation
+  converts to fp32 and back. It is a win on x86 and a large loss here. A 0.58 GFLOP model was taking 44 ms on a
+  3.3 GHz core, which is 13 GFLOPS — a fifth of what the hardware does. It is off now; `use_fp16_storage` and
+  `use_fp16_packed` stay on, because those are about how weights are held, which ARM does support.
+- `lightmode` was **on**. It frees each intermediate buffer as soon as the layer that made it is done, which saves
+  memory on a one-shot run and costs a malloc/free per layer on every frame of a live one. This network runs at a fixed
+  input size for as long as the assist is on, so the buffers should be kept. It is off now.
+
+### Changed — the GPU is used unless the CPU is clearly better
+
+`kGpuMustBeFasterBy` was 0.80: the GPU had to beat the CPU by 20% or it was rejected. On this phone that meant Vulkan
+was measured, found to be close to the CPU, and thrown away — leaving a 44 ms CPU inference as the whole bottleneck of
+a route whose capture is 25 ms. It is 0.95 now: the GPU is used unless the CPU is clearly better. A GPU that is
+actually slower is still refused, and the answer-agreement check still catches a fast-and-wrong driver.
+
 ### Added — the readout says how long the capture took
 
 `grab <ms>` now sits beside the frame age, and `Pipeline:` lines in the log split the age into the time spent waiting

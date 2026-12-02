@@ -29,6 +29,15 @@ constexpr int kRingSlots = 3;
  */
 constexpr float kLeastRecordScale = 0.2f;
 
+/**
+ * How much smaller than the display the stream must be recorded for the saving to be worth the resampling.
+ *
+ * Below this the recorded area is at most 56% of the display's, so the `glReadPixels` and the per-pixel reduction
+ * fall by nearly half; above it the difference is small enough that the two resamplings the smaller recording costs
+ * would damage the picture for a few percent. See where the scale is chosen in [start].
+ */
+constexpr float kScaledRecordWorthBelow = 0.75f;
+
 /// Nanoseconds on CLOCK_MONOTONIC, the clock the frames are stamped with.
 int64_t monotonicNs() {
     timespec now{};
@@ -127,7 +136,20 @@ bool RootCapture::start(const Options& options, std::string* reason) {
             if (options_.allowScaledRecord && planned.side > 0 && options_.modelSize > 0) {
                 const float wanted = static_cast<float>(options_.modelSize) /
                                      static_cast<float>(planned.side);
-                if (wanted < 1.0f) {
+                // Only when the saving is worth what it costs the picture.
+                //
+                // Recording smaller means the square is resampled twice: SurfaceFlinger scales the display into the
+                // virtual display, and this side then scales the square back up to the size the caller asked for. At
+                // a 4% difference — which is what the defaults give, 400 px against a 384 px input — that is two
+                // resamplings, one of them nearest-neighbour, to save 8% of a readback. The picture is damaged and
+                // nothing is gained: the detector then resizes the result to the network's input anyway, so the
+                // detail lost on the way up never comes back. A model fed a picture that went through that is a model
+                // that does not find what it should, which is exactly the "it stopped recognising anything" this was
+                // found from.
+                //
+                // The threshold is where the saving stops being noise: below three-quarters the recorded area is
+                // halved or better, and then the trade is worth making.
+                if (wanted < kScaledRecordWorthBelow) {
                     const float scale = std::max(wanted, kLeastRecordScale);
                     // Even sizes, because `screenrecord` floors its own output to even and the mapping has to agree.
                     scaledWidth = std::max(2, (static_cast<int>(static_cast<float>(probeWidth) * scale)) & ~1);
