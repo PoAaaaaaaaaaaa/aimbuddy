@@ -57,6 +57,17 @@ struct AimSettings {
      * share of the target instead, which keeps a distant target as precisely aimed at as a near one.
      */
     float deadzoneHeightShare = 0.03f;
+    /**
+     * The field of view a *locked* target gets, as a number of its own body heights, when that is wider than
+     * fovRadiusPx allows (capped at a few times fovRadiusPx, so a field of zero stays zero).
+     *
+     * fovRadiusPx is a distance on the screen, and the screen is not what the target lives in. A target three hundred
+     * pixels tall — a few metres away — thrown two body heights off the crosshair by a burst of fire is six hundred
+     * pixels away and outside a five hundred pixel field; the same two body heights on a target twenty pixels tall is
+     * forty pixels, well inside it. That is why a distant target survived a burst that made the assist drop a near one,
+     * and it is backwards: the near target is the one that matters. Measured in bodies, both are asked the same thing.
+     */
+    float lockedFovBodyHeights = 2.5f;
     float lockLossSeconds = 0.15f;      ///< How long a lost target is waited for before letting go.
     float switchRatio = 0.7f;           ///< A rival must be this much closer to take over the lock...
     float switchHoldSeconds = 0.15f;    ///< ...for this long. (Set both together with setSwitching.)
@@ -246,6 +257,20 @@ private:
     bool waitingForLostTarget(int64_t nowNs);
     void forgetTarget();
 
+    /**
+     * True when the scene is being pushed hard enough that the target is being carried out of the field of view.
+     *
+     * A sustained push is not only a burst of fire. The player's own thumb, swung from side to side, also moves the
+     * scene one way for a tenth of a second at a time, and the assist's finger is pulled along with it; treating that
+     * as the same thing would give the finger a longer leash and a faster stroke during ordinary play, which changes
+     * how the camera's response is measured. So the leash is only let out for the case it was written for: the push
+     * has already taken the target past the field the player asked for, which is what a burst does and a thumb does
+     * not.
+     */
+    bool pushedOutOfReach(const Pursuit& pursuit) const {
+        return pushActive_ && settings_.fovRadiusPx > 0.0f && pursuit.distance > settings_.fovRadiusPx;
+    }
+
     // One control step.
     float advanceClock(int64_t nowNs);
     bool beginPursuit(int64_t nowNs, const CameraResponse& response, const Tracker& tracker,
@@ -277,6 +302,8 @@ private:
     /// Height of the target being followed, which sets how small a push still counts as one: a distant target is a
     /// few tens of pixels tall, and the same recoil moves the scene by a correspondingly small number of pixels.
     float pushTargetHeightPx_ = 0.0f;
+    /// When that height was last known, so the push threshold can outlive the lock by a moment.
+    int64_t pushHeightKeptNs_ = 0;
     /// How old the picture behind the newest targets is, in seconds; set from PlayerInput each step.
     float frameAgeS_ = 0.0f;
     void forgetSwinging();
