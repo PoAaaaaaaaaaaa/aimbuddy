@@ -8,8 +8,9 @@ on:
     branches: [master, main]
   workflow_dispatch:
 
+# Write, because the last step publishes the debug APK as a release asset. Everything before it only reads.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -88,5 +89,29 @@ jobs:
           name: aimbuddy-bundled-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # A downloadable copy, so the APK can be fetched from a phone without an account.
+      #
+      # Artifacts need an authenticated API call to download, which is fine for a developer and useless for a player
+      # who wants to install a build from their phone. A release asset is a plain URL. This does not touch the
+      # release workflow's signing: the debug APK is signed with the debug key, which is what a debug build is for,
+      # and the release workflow still owns the properly signed ones.
+      - name: Publish the debug APK as a rolling prerelease
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/master'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -n1)
+          VERSION=$(grep -E '^aimbuddy\.versionName=' gradle.properties | cut -d= -f2)
+          TAG="debug-latest"
+          NOTE="Debug build of ${VERSION} from $(git rev-parse --short HEAD), rebuilt on every push to master."
+          # Replace the tag so the URL stays stable and always points at the newest build.
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" "$APK#AimBuddy-${VERSION}-debug.apk" \
+            --title "AimBuddy ${VERSION} (debug, latest)" \
+            --notes "$NOTE" \
+            --prerelease
 
 
