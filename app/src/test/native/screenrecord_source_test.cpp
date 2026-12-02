@@ -370,6 +370,62 @@ TEST(screenrecord_streams_through_a_pipe) {
     ::unlink(dataPath.c_str());
 }
 
+TEST(screenrecord_records_smaller_and_maps_the_square_back_through_the_scale) {
+    // Recording at a smaller size is the largest saving this route has — `screenrecord` pays a `glReadPixels` of the
+    // whole recorded surface per frame, and that is proportional to the recorded area. What has to hold is that the
+    // caller's region, which is in *display* pixels, still lands on the right part of the picture.
+    //
+    // A display 16x8 recorded at 8x4 (half): a square asked for at display (8, 2) with a side of 4 is at picture
+    // (4, 1) with a side of 2. Every pixel of the stand-in names its own row and column, so a mapping that is off by
+    // one — or that forgot the scale altogether — fails on a channel rather than looking plausible.
+    const int displayWidth = 16;
+    const int displayHeight = 8;
+    const int recordWidth = 8;
+    const int recordHeight = 4;
+    const std::string program = makeStreamer("scaled", recordWidth, recordHeight, 1, 0x90);
+    CHECK(!program.empty());
+    if (program.empty()) {
+        return;
+    }
+    std::string reason;
+    ScreenSource* source =
+        ScreenSource::openWithScreenrecord(program, displayWidth, displayHeight, recordWidth, recordHeight, &reason);
+    CHECK(source != nullptr);
+    if (source != nullptr) {
+        // The stream's size is the recorded one; the display's size is reported separately, because that is what the
+        // caller's coordinates are in.
+        CHECK(source->width() == recordWidth);
+        CHECK(source->height() == recordHeight);
+        CHECK(source->displayWidth() == displayWidth);
+        CHECK(source->displayHeight() == displayHeight);
+
+        // Display (8, 2), side 4 -> picture (4, 1), side 2, written back out at the caller's 4x4.
+        const int side = 4;
+        std::vector<uint8_t> square(static_cast<size_t>(side) * side * 4);
+        int64_t stamp = 0;
+        CHECK(source->grabSquare(8, 2, side, square.data(), &stamp));
+        int frame = -1;
+        int column = -1;
+        int row = -1;
+        // The first output pixel is the first picture pixel of the square: picture (4, 1) = display (8, 2).
+        decodePixel(square, side, 0, 0, &frame, &column, &row);
+        CHECK(frame == 0x90);
+        CHECK(column == 4);   // picture column 4, which is display column 8
+        CHECK(row == 1);      // picture row 1, which is display row 2
+        // The last output pixel is the last picture pixel: picture (5, 2) = display (11, 5).
+        decodePixel(square, side, side - 1, side - 1, &frame, &column, &row);
+        CHECK(column == 5);
+        CHECK(row == 2);
+        // The output is exactly the caller's size: the tail of its buffer is written, not left stale. Every pixel of
+        // it is opaque, which an uninitialised byte would not be.
+        for (size_t i = 3; i < square.size(); i += 4) {
+            CHECK(square[i] == 0xFF);
+        }
+        delete source;
+    }
+    removeStreamer(program);
+}
+
 TEST(screenrecord_is_started_again_when_the_stream_ends) {
     // A stream that stops after one frame — which is what a rotation or a protected layer does to screenrecord — must
     // be started again rather than leaving the run reading a dead terminal for the rest of its life.

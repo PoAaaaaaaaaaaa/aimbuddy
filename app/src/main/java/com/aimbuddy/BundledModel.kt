@@ -59,22 +59,25 @@ object BundledModels {
     /**
      * The models this build carries.
      *
-     * `robot-range-v6` is the model this build ships. It is the same two-class YOLO26n graph as V5 — byte for byte the
-     * same `.param`, so the same `(6, 3024)` output and the same decoding — with new weights. What changed is what a
-     * teammate looks like to it: V5 detected teammates only when the game drew a filled silhouette, and in real
-     * matches the marker is often a faint green outline with the character visible through it. V5 scored those as
-     * enemies, which is the one error this app is punished hardest for, because it only suppresses a box when the
-     * model says "teammate". V6 learns both forms, and its teammate labels come from two detectors merged: a colour
-     * scan of the whole frame for silhouettes, and a classifier inside each person box for the outlines that scan
-     * misses.
+     * `robot-range-v7` is the model this build ships. Same graph as V6 — byte for byte the same `.param`, so the same
+     * `(6, 3024)` output and the same decoding — with new weights.
      *
-     * The measurement that matters is the one the app is actually punished for. On the same 10,682-image validation
-     * set at confidence 0.35, teammate F1 rises from 0.667 (V5) to 0.795 (V6), teammate recall from 0.743 to 0.837,
-     * and enemy F1 from 0.763 to 0.788. Teammates labelled as enemies: one, and none at 0.45.
+     * What it fixes is the case V6 could not handle at all: a teammate the game draws **no marker** on. V6 knew a
+     * teammate by its marker, a solid silhouette or a faint outline; with neither, it fell back on general appearance
+     * and got it badly wrong — 613 teammates labelled as enemies on the new footage. That is the worst error this app
+     * can make, because it only suppresses a box when the model says "teammate".
      *
-     * V5 and V4 are retired rather than kept alongside it. Both score a teammate as an enemy more often than V6 does,
-     * and a player who stayed on one of them would be getting the error this build exists to remove. [retired] has
-     * the mechanism: the folder is deleted on the first start after the upgrade.
+     * V7 is trained on an 848-frame capture where teammates are mostly shown with no outline. Its labels come from two
+     * markers, each trusted only when actually drawn — a cyan silhouette means teammate, a faint red rim hugging the
+     * body means enemy — and frames with neither marker are left unlabelled rather than guessed, so the model learns
+     * bare-body appearance only from frames where a marker confirmed the answer.
+     *
+     * On that footage, at confidence 0.35: enemy F1 0.747 → 0.950, teammate F1 0.124 → 0.950, and teammates labelled
+     * as enemies 613 → 6. On the older 10,682-image set it gives up about eight points of teammate recall (0.795 →
+     * 0.718) — the trade is explicit, and it is the right way round for the footage this build is for.
+     *
+     * V6 and everything before it are retired rather than kept alongside: each misreads teammates more often, and a
+     * player who stayed on one would keep the error this build exists to remove. [retired] has the mechanism.
      *
      * Its output is `(6, 3024)`: four box values and two class scores per anchor, which the app reads as
      * `kChannelsFirst` with two classes. `roles: ["body", "ignore"]` says class 0 is an enemy to outline and track and
@@ -86,20 +89,20 @@ object BundledModels {
      */
     val all: List<BundledModel> = listOf(
         BundledModel(
-            id = "robot-range-v6",
-            title = "Robot Range V6",
-            description = "Tells enemies from teammates, including teammates drawn as a faint green outline rather than a filled silhouette. Class 0 is an enemy to track, class 1 a teammate to leave alone.",
+            id = "robot-range-v7",
+            title = "Robot Range V7",
+            description = "Tells enemies from teammates, including teammates the game draws no marker on at all. Class 0 is an enemy to track, class 1 a teammate to leave alone.",
             author = "PoA",
-            version = 6,
+            version = 7,
             inputSize = 384,
             roles = listOf("body", "ignore"),
             files = listOf(
-                BundledFile("models/robot-range-v6/model.param", "model.param", 26393L,
+                BundledFile("models/robot-range-v7/model.param", "model.param", 26393L,
                     "95beb608aaef8551d3b6b64798b3cf831057dbfc318e0b4ef0127879be1d574d"),
-                BundledFile("models/robot-range-v6/model.bin", "model.bin", 9596608L,
-                    "12915d3e1d9e4f857e147f7cbf7b875fb6c3f2ce16b3ecf28ae2c9d918c7a026"),
-                BundledFile("models/robot-range-v6/model.json", "model.json", 256L,
-                    "ee3f899996a96dcaa976517a56ee5af91154970b58bc5282a5ad435ec200f856"),
+                BundledFile("models/robot-range-v7/model.bin", "model.bin", 9596608L,
+                    "8c338b487ec558c3f436da73a566be61c89223d587f7edd8edcd0635cfe940e8"),
+                BundledFile("models/robot-range-v7/model.json", "model.json", 245L,
+                    "1d300cdb4b9ead024ca115625050bbe298fd676562bcece008ad7e1209d9f868"),
             ),
         ),
     )
@@ -108,7 +111,8 @@ object BundledModels {
      * Ids of models earlier builds carried. Their folders are deleted on the first start after the upgrade: a model
      * that is no longer shipped would otherwise sit in `files/models` for ever, listed and selectable.
      */
-    private val retired: List<String> = listOf("robot-range-384", "robot-range-v2", "robot-range-v5", "robot-range-v4")
+    private val retired: List<String> =
+        listOf("robot-range-384", "robot-range-v2", "robot-range-v4", "robot-range-v5", "robot-range-v6")
 
     private const val PREFS_NAME = "aimbuddy_bundled"
     /** The version of each bundled model that is on disk, by id. */

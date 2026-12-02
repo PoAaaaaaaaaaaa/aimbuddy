@@ -33,6 +33,9 @@ namespace aimbuddy {
  * The header is fixed size and trivially copyable, so both processes agree on it without a
  * version negotiation beyond [kMagic] and [kVersion].
  */
+/// How many times the writer re-reads `consumed` to get a consistent pair with `readingSlot`. See [RingWriter].
+constexpr int kSnapshotAttempts = 4;
+
 struct RingHeader {
     /// Set once by the producer when it has formatted the ring; a consumer that does not see it must wait.
     static constexpr uint32_t kMagic = 0x41424D52u;   // "ABMR"
@@ -58,6 +61,14 @@ struct RingHeader {
     std::atomic<uint64_t> published{0};
     /// Sequence the consumer has finished with.
     std::atomic<uint64_t> consumed{0};
+    /**
+     * The slot the producer is writing right now, or [kNoSlot].
+     *
+     * Set when a slot is picked and cleared after its frame is published — cleared *last*, after `published` is
+     * updated. The consumer checks it before handing pixels out, so a slot that is mid-write is never read even when
+     * its sequence number already looks right.
+     */
+    std::atomic<int32_t> writingSlot{-1};
     /**
      * The slot the consumer is reading right now, or [kNoSlot]. The producer must not write it: with three slots
      * and a slow consumer, the slot after the newest one is exactly the one being read, and writing there would tear
@@ -112,6 +123,7 @@ public:
         header_->dropped.store(0, std::memory_order_relaxed);
         header_->captureNs.store(0, std::memory_order_relaxed);
         header_->readingSlot.store(RingHeader::kNoSlot, std::memory_order_relaxed);
+        header_->writingSlot.store(RingHeader::kNoSlot, std::memory_order_relaxed);
         header_->slotCount = static_cast<uint32_t>(slotCount);
         header_->slotStride = static_cast<uint32_t>(stride);
         header_->side = static_cast<uint32_t>(side);
@@ -157,8 +169,23 @@ public:
             return nullptr;
         }
         const uint64_t published = header_->published.load(std::memory_order_relaxed);
-        const uint64_t consumed = header_->consumed.load(std::memory_order_acquire);
-        const int32_t reading = header_->readingSlot.load(std::memory_order_acquire);
+        // `consumed` and `readingSlot` are read until they are seen together, consistently.
+        //
+        // They are two words and the reader updates both, so a single load of each can catch it between the two — the
+        // reader has advanced `consumed` but not yet cleared `readingSlot`, or the reverse. Either way the writer can
+        // conclude that a slot is free when it is not, and start writing pixels the reader is copying. Reading both,
+        // then reading `consumed` again and retrying if it moved, is the usual two-word snapshot: it either sees a
+        // pair that really existed, or it sees that something changed and tries again. The reader only advances
+        // `consumed`, never rewinds it, so a pair that reads back the same is stable.
+        uint64_t consumed = 0;
+        int32_t reading = RingHeader::kNoSlot;
+        for (int attempt = 0; attempt < kSnapshotAttempts; ++attempt) {
+            consumed = header_->consumed.load(std::memory_order_acquire);
+            reading = header_->readingSlot.load(std::memory_order_acquire);
+            if (header_->consumed.load(std::memory_order_acquire) == consumed) {
+                break;
+            }
+        }
 
         // Which slot may be written.
         //
@@ -219,6 +246,21 @@ public:
         }
         slot_ = chosen;
         sequence_ = published + 1;
+        // Claim the slot for writing, then check the reader did not claim it in the meantime.
+        //
+        // The selection above read `readingSlot` and chose a slot it was not. Between that read and this store the
+        // reader can claim that very slot — its `take()` sets `readingSlot` before validating — and then both sides
+        // own it. Storing `writingSlot` first and reading `readingSlot` back settles the argument: whichever of the
+        // two stores the other observes, the loser backs off. A reader that sees `writingSlot == this` gives the slot
+        // back; a writer that sees `readingSlot == this` picks another slot. Only one of them can be last.
+        header_->writingSlot.store(static_cast<int32_t>(slot_), std::memory_order_release);
+        if (header_->readingSlot.load(std::memory_order_acquire) == static_cast<int32_t>(slot_)) {
+            // The reader got there first. This frame is dropped rather than fought over: it is one update, and the
+            // alternative is writing over pixels the reader is copying.
+            header_->writingSlot.store(RingHeader::kNoSlot, std::memory_order_release);
+            header_->dropped.fetch_add(1, std::memory_order_relaxed);
+            return nullptr;
+        }
         RingSlotHeader* slotHeader = slotHeaderAt(slot_);
         slotHeader->sequence = 0;   // a half-written frame must never look complete
         slotHeader->captureNs = captureNs;
@@ -246,6 +288,9 @@ public:
         header_->captureNs.store(captureNs, std::memory_order_relaxed);
         // Release: everything written above is visible to a consumer that reads `published`.
         header_->published.store(sequence_, std::memory_order_release);
+        // Cleared last. A consumer that has already claimed this slot re-checks it before handing the pixels out, so
+        // the frame only becomes readable once this store lands.
+        header_->writingSlot.store(RingHeader::kNoSlot, std::memory_order_release);
     }
 
     uint64_t publishedCount() const {
@@ -332,8 +377,15 @@ public:
         header_->readingSlot.store(static_cast<int32_t>(index), std::memory_order_release);
         const RingSlotHeader* slotHeader = reinterpret_cast<const RingSlotHeader*>(
             data_ + static_cast<size_t>(index) * header_->slotStride);
-        if (slotHeader->sequence != published) {
-            // The writer moved on between the two reads. Give the slot back and try again next frame.
+        // Two things have to hold, and the sequence alone is not enough.
+        //
+        // `sequence == published` says the slot holds the frame that was published. `writingSlot` says the writer is
+        // not inside this slot right now — it is set when a slot is picked and cleared only after the frame is
+        // published. Checking the sequence alone left a window: the writer could have picked this slot for a newer
+        // frame, written the pixels, and be part-way through publishing, with the sequence already correct.
+        if (slotHeader->sequence != published ||
+            header_->writingSlot.load(std::memory_order_acquire) == static_cast<int32_t>(index)) {
+            // The writer moved on, or is still inside. Give the slot back and try again next frame.
             header_->readingSlot.store(RingHeader::kNoSlot, std::memory_order_release);
             return nullptr;
         }
@@ -350,8 +402,21 @@ public:
         if (header_ == nullptr || taken_ == 0) {
             return;
         }
-        header_->readingSlot.store(RingHeader::kNoSlot, std::memory_order_release);
+        // `consumed` first, then `readingSlot`. The other order is a race, and it is the one that kept tearing frames
+        // even after the writer learned to avoid every frame between `consumed` and `published`:
+        //
+        //   reader: readingSlot = -1        (slot looks free to the writer)
+        //   writer: reads consumed, still the old value -> thinks this slot holds an unread frame? No — it reads
+        //           `readingSlot == -1` and `consumed` unchanged, so the frame it thinks is unread is the *previous*
+        //           one, and this slot is free. It starts writing.
+        //   reader: consumed = taken_       (too late; the pixels are already being overwritten)
+        //
+        // With `consumed` first, the writer that sees `readingSlot == -1` also sees `consumed == taken_`, so the slot
+        // it just released is correctly treated as free only after the release is complete. The `readingSlot` clear
+        // is then belt and braces: it says "nothing is being read", which stops the writer picking a slot that the
+        // reader is between taking and releasing.
         header_->consumed.store(taken_, std::memory_order_release);
+        header_->readingSlot.store(RingHeader::kNoSlot, std::memory_order_release);
     }
 
     /// Frames the writer replaced before this reader reached them.

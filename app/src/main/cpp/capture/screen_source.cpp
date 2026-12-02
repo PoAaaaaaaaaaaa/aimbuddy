@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -367,11 +368,27 @@ class ScreenrecordSource : public ScreenSource {
 public:
     ~ScreenrecordSource() override { stop(); }
 
-    static ScreenrecordSource* open(const std::string& path, int width, int height, std::string* reason) {
+    /**
+     * Starts the stream, recording at `recordWidth` by `recordHeight` rather than at the display's own size.
+     *
+     * `screenrecord` can be told to capture a smaller picture, and that is the single largest lever on this route.
+     * Every frame it produces costs it a `glReadPixels` of the whole recorded surface — 15.6 MB at 1600x2560 — plus a
+     * per-pixel RGBA-to-RGB reduction, plus the write. All of that scales with the *recorded* area, not with what the
+     * detector needs, so recording at half the linear size cuts its work to a quarter while the square the detector
+     * gets is still resampled from far more pixels than the network can use.
+     *
+     * The recorded size keeps the display's aspect ratio, which is what makes the mapping simple: `screenrecord`
+     * centres the picture inside the requested rectangle preserving aspect, so recording at a uniform scale of the
+     * display means every display coordinate maps by that one scale. `scaleX()` and `scaleY()` say what it is.
+     */
+    static ScreenrecordSource* open(const std::string& path, int displayWidth, int displayHeight, int recordWidth,
+                                    int recordHeight, std::string* reason) {
         auto* source = new ScreenrecordSource();
         source->path_ = path;
-        source->width_ = width;
-        source->height_ = height;
+        source->displayWidth_ = displayWidth;
+        source->displayHeight_ = displayHeight;
+        source->width_ = recordWidth;
+        source->height_ = recordHeight;
         if (!source->start(reason)) {
             delete source;
             return nullptr;
@@ -380,13 +397,23 @@ public:
     }
 
     std::string describe() const override {
-        char text[128];
-        std::snprintf(text, sizeof(text), "screenrecord --raw-frames %dx%d", width_, height_);
+        char text[160];
+        if (width_ == displayWidth_ && height_ == displayHeight_) {
+            std::snprintf(text, sizeof(text), "screenrecord --raw-frames %dx%d", width_, height_);
+        } else {
+            std::snprintf(text, sizeof(text), "screenrecord --raw-frames %dx%d (display %dx%d)",
+                          width_, height_, displayWidth_, displayHeight_);
+        }
         return text;
     }
 
+    /// The recorded picture's size, which is what every frame in the stream holds.
     int width() const override { return width_; }
     int height() const override { return height_; }
+
+    /// The display's size, which the caller's coordinates are in.
+    int displayWidth() const override { return displayWidth_; }
+    int displayHeight() const override { return displayHeight_; }
 
     bool grab(uint8_t* rgba, int64_t* captureNs) override {
         return grabSquare(0, 0, 0, rgba, captureNs);
@@ -406,7 +433,33 @@ public:
         if (side <= 0) {
             return grabWhole(rgba, captureNs);
         }
-        if (left < 0 || top < 0 || left + side > width_ || top + side > height_) {
+        // The caller's region is in display pixels; the stream holds a picture that may be smaller than the display.
+        // One scale for both axes, because `screenrecord` preserves the aspect ratio when it is told a size — see
+        // `open()`. The square keeps its requested side in display pixels and is resampled by the detector anyway, so
+        // the side is scaled down with everything else.
+        // The caller's region is in display pixels; the stream may hold a smaller picture than the display.
+        //
+        // One scale for both axes, because `screenrecord` preserves the aspect ratio when it is told a size — see
+        // `open()`. The square is cut out of the recorded picture at its scaled position, and then **written back out
+        // at the caller's size**: the caller asked for `side` by `side` and its buffer is that big, so the picture it
+        // receives must be too. Writing a smaller square would leave the tail of its buffer untouched and every
+        // consumer downstream would read stale bytes as pixels.
+        int regionLeft = left;
+        int regionTop = top;
+        int regionSide = side;
+        if (width_ != displayWidth_ || height_ != displayHeight_) {
+            const float scale = static_cast<float>(width_) / static_cast<float>(std::max(displayWidth_, 1));
+            regionSide = std::max(1, static_cast<int>(static_cast<float>(side) * scale));
+            regionSide = std::min(regionSide, std::min(width_, height_));
+            // Where the square sits, in the recorded picture. Clamped so rounding at the edge cannot overhang; the
+            // clamp moves the square by at most a pixel, which the detector's own box noise dwarfs.
+            regionLeft = static_cast<int>(static_cast<float>(left) * scale);
+            regionTop = static_cast<int>(static_cast<float>(top) * scale);
+            regionLeft = std::clamp(regionLeft, 0, width_ - regionSide);
+            regionTop = std::clamp(regionTop, 0, height_ - regionSide);
+        }
+        if (regionLeft < 0 || regionTop < 0 || regionLeft + regionSide > width_ ||
+            regionTop + regionSide > height_) {
             return false;
         }
         // The rows above and below the square are read and thrown away; the square's own rows are converted as they
@@ -422,7 +475,7 @@ public:
         // piece as it arrives. The buffer is a few rows, not the frame: the square's rows still never wait for the
         // whole picture, and the read count per frame drops from thousands to a handful.
         const size_t sourceRowBytes = static_cast<size_t>(width_) * kStreamBytesPerPixel;
-        const size_t squareRowBytes = static_cast<size_t>(side) * 4;
+        const size_t squareRowBytes = static_cast<size_t>(regionSide) * 4;
         const int rowsPerChunk = std::max(1, static_cast<int>(kReadChunkBytes / std::max<size_t>(sourceRowBytes, 1)));
         const size_t chunkRows = static_cast<size_t>(rowsPerChunk);
         readScratch_.resize(chunkRows * sourceRowBytes);
@@ -440,21 +493,51 @@ public:
                 return grabSquareFromFrame(left, top, side, rgba, captureNs);
             }
             for (int i = 0; i < rows; ++i) {
-                // The stream's rows run bottom-up, so the display row this line carries is `height_ - 1 - streamRow`.
-                const int displayRow = height_ - 1 - (streamRow + i);
-                if (displayRow < top || displayRow >= top + side) {
+                // The stream's rows run bottom-up, so the picture row this line carries is `height_ - 1 - streamRow`.
+                const int pictureRow = height_ - 1 - (streamRow + i);
+                if (pictureRow < regionTop || pictureRow >= regionTop + regionSide) {
                     continue;   // above or below the square: read and dropped
                 }
                 const uint8_t* in = readScratch_.data() + static_cast<size_t>(i) * sourceRowBytes +
-                                    static_cast<size_t>(left) * kStreamBytesPerPixel;
-                uint8_t* out = rgba + static_cast<size_t>(displayRow - top) * squareRowBytes;
-                for (int column = 0; column < side; ++column) {
-                    out[0] = in[0];
-                    out[1] = in[1];
-                    out[2] = in[2];
-                    out[3] = 0xFF;   // the detector drops alpha; an uninitialised byte in a debug dump is a red herring
-                    in += kStreamBytesPerPixel;
-                    out += 4;
+                                    static_cast<size_t>(regionLeft) * kStreamBytesPerPixel;
+                if (regionSide == side) {
+                    // The stream is the display's own size: one pixel of the square is one of the picture.
+                    uint8_t* out = rgba + static_cast<size_t>(pictureRow - regionTop) * squareRowBytes;
+                    for (int column = 0; column < side; ++column) {
+                        out[0] = in[0];
+                        out[1] = in[1];
+                        out[2] = in[2];
+                        out[3] = 0xFF;   // the detector drops alpha; an uninitialised byte in a dump is a red herring
+                        in += kStreamBytesPerPixel;
+                        out += 4;
+                    }
+                    continue;
+                }
+                // The stream was recorded smaller, so the square arrives with fewer pixels than the caller asked for
+                // and has to be written back out at its requested size. Nearest neighbour, deliberately: the detector
+                // resizes whatever it gets to the network's input anyway, so a smoother filter here would cost time
+                // and be thrown away by the next resize. What matters is that the output is exactly `side` wide, so
+                // the caller's buffer is filled and nothing downstream reads stale bytes as pixels.
+                //
+                // Each streamed row fills every output row it covers. Mapping one output row per source row leaves
+                // gaps when the source is smaller than the output — 2 source rows over 4 output rows lands on 0 and
+                // 2, and rows 1 and 3 keep whatever was in the buffer. So the range is computed, not the point: the
+                // source row `pictureRow - regionTop` covers output rows from `firstOutRow` up to the next source
+                // row's first, and each of them gets the same pixels.
+                const int sourceRow = pictureRow - regionTop;
+                const int firstOutRow = sourceRow * side / regionSide;
+                const int nextOutRow = (sourceRow + 1) * side / regionSide;
+                for (int outRow = firstOutRow; outRow < nextOutRow && outRow < side; ++outRow) {
+                    uint8_t* out = rgba + static_cast<size_t>(outRow) * squareRowBytes;
+                    for (int column = 0; column < side; ++column) {
+                        const uint8_t* pixel =
+                            in + static_cast<size_t>(column) * regionSide / side * kStreamBytesPerPixel;
+                        out[0] = pixel[0];
+                        out[1] = pixel[1];
+                        out[2] = pixel[2];
+                        out[3] = 0xFF;
+                        out += 4;
+                    }
                 }
             }
             streamRow += rows;
@@ -638,20 +721,46 @@ private:
             return false;
         }
         const int64_t stamp = monotonicNs();
+        // The same scaling [grabSquare] applies: `left`, `top` and `side` are display pixels, and the frame in hand
+        // may have been recorded smaller. Doing the arithmetic in one place and calling it from both would be
+        // tidier, but the two paths differ in where the pixels come from and this one is the rare path — a stream
+        // that ended part-way through a square — so the mapping is repeated here rather than abstracted over.
+        int regionLeft = left;
+        int regionTop = top;
+        int regionSide = side;
+        if (width_ != displayWidth_ || height_ != displayHeight_) {
+            const float scale = static_cast<float>(width_) / static_cast<float>(std::max(displayWidth_, 1));
+            regionSide = std::max(1, static_cast<int>(static_cast<float>(side) * scale));
+            regionSide = std::min(regionSide, std::min(width_, height_));
+            regionLeft = static_cast<int>(static_cast<float>(left) * scale);
+            regionTop = static_cast<int>(static_cast<float>(top) * scale);
+            regionLeft = std::clamp(regionLeft, 0, width_ - regionSide);
+            regionTop = std::clamp(regionTop, 0, height_ - regionSide);
+        }
+        if (regionLeft < 0 || regionTop < 0 || regionLeft + regionSide > width_ ||
+            regionTop + regionSide > height_) {
+            return false;
+        }
         const size_t sourceRowBytes = static_cast<size_t>(width_) * kStreamBytesPerPixel;
         const size_t squareRowBytes = static_cast<size_t>(side) * 4;
-        for (int row = 0; row < side; ++row) {
-            const int streamRow = height_ - 1 - (top + row);
+        for (int pictureRow = regionTop; pictureRow < regionTop + regionSide; ++pictureRow) {
+            const int streamRow = height_ - 1 - pictureRow;
             const uint8_t* in = frame_.data() + static_cast<size_t>(streamRow) * sourceRowBytes +
-                                static_cast<size_t>(left) * kStreamBytesPerPixel;
-            uint8_t* out = rgba + static_cast<size_t>(row) * squareRowBytes;
-            for (int column = 0; column < side; ++column) {
-                out[0] = in[0];
-                out[1] = in[1];
-                out[2] = in[2];
-                out[3] = 0xFF;
-                in += kStreamBytesPerPixel;
-                out += 4;
+                                static_cast<size_t>(regionLeft) * kStreamBytesPerPixel;
+            const int sourceRow = pictureRow - regionTop;
+            const int firstOutRow = sourceRow * side / regionSide;
+            const int nextOutRow = (sourceRow + 1) * side / regionSide;
+            for (int outRow = firstOutRow; outRow < nextOutRow && outRow < side; ++outRow) {
+                uint8_t* out = rgba + static_cast<size_t>(outRow) * squareRowBytes;
+                for (int column = 0; column < side; ++column) {
+                    const uint8_t* pixel =
+                        in + static_cast<size_t>(column) * regionSide / side * kStreamBytesPerPixel;
+                    out[0] = pixel[0];
+                    out[1] = pixel[1];
+                    out[2] = pixel[2];
+                    out[3] = 0xFF;
+                    out += 4;
+                }
             }
         }
         if (captureNs != nullptr) {
@@ -730,8 +839,10 @@ private:
     }
 
     std::string path_;
-    int width_ = 0;
+    int width_ = 0;          ///< The recorded picture's width, which every streamed frame holds.
     int height_ = 0;
+    int displayWidth_ = 0;   ///< The display's width, which the caller's region coordinates are in.
+    int displayHeight_ = 0;
     pid_t child_ = -1;
     int readFd_ = -1;
     std::vector<uint8_t> frame_;
@@ -760,9 +871,15 @@ ScreenSource* ScreenSource::openWithScreencap(const std::string& path, std::stri
     return nullptr;
 }
 
-ScreenSource* ScreenSource::openWithScreenrecord(const std::string& path, int width, int height, std::string* reason) {
+ScreenSource* ScreenSource::openWithScreenrecord(const std::string& path, int width, int height,
+                                                 std::string* reason) {
+    return openWithScreenrecord(path, width, height, width, height, reason);
+}
+
+ScreenSource* ScreenSource::openWithScreenrecord(const std::string& path, int displayWidth, int displayHeight,
+                                                 int recordWidth, int recordHeight, std::string* reason) {
     std::string why;
-    if (auto* source = ScreenrecordSource::open(path, width, height, &why)) {
+    if (auto* source = ScreenrecordSource::open(path, displayWidth, displayHeight, recordWidth, recordHeight, &why)) {
         if (source->formatSuspect()) {
             if (reason != nullptr) {
                 *reason = "screenrecord's raw frames do not begin with pixels on this phone";

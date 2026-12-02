@@ -21,6 +21,14 @@ namespace {
 /// one waiting, one being read, and no lock between the two processes.
 constexpr int kRingSlots = 3;
 
+/**
+ * The smallest share of the display the stream may be recorded at.
+ *
+ * A guard against a nonsense setting rather than a real limit: at 0.2 a 1600x2560 display still records 320x512,
+ * which is more than enough for any square a model of this size reads. See the note where the scale is worked out.
+ */
+constexpr float kLeastRecordScale = 0.2f;
+
 /// Nanoseconds on CLOCK_MONOTONIC, the clock the frames are stamped with.
 int64_t monotonicNs() {
     timespec now{};
@@ -37,6 +45,30 @@ void logLine(bool verbose, const char* format, ...) {
     std::vfprintf(stderr, format, arguments);
     std::fputc('\n', stderr);
     va_end(arguments);
+}
+
+/**
+ * The square to crop, from the detection zone and the model's input size.
+ *
+ * The same arithmetic `computeRoi()` does in the app, done here so the two cannot disagree about where the square is.
+ * It runs before the stream is opened — the recording's size is derived from the square — and again afterwards, which
+ * costs nothing and keeps one code path.
+ */
+void computeRegion(int displayWidth, int displayHeight, RootCapture::Region* region, const RootCapture::Options& options) {
+    const int shortEdge = std::min(displayWidth, displayHeight);
+    int maxSide = std::min(static_cast<int>(static_cast<float>(options.modelSize) * 1.75f), shortEdge);
+    // The app's file was made for a particular side; a larger square would not fit the slots it allocated.
+    if (options.sideMax > 0) {
+        maxSide = std::min(maxSide, options.sideMax);
+    }
+    const int minSide = std::min(options.modelSize, maxSide);
+    // One display pixel is one capture pixel on this route, so the zone's diameter is already in the right unit.
+    int side = static_cast<int>(2.0f * options.zoneRadiusPx + 0.5f);
+    side = std::max(minSide, std::min(side, maxSide));
+    side &= ~1;   // even, so the centre lands on a pixel boundary, exactly as computeRoi does
+    region->side = side;
+    region->x = std::max(0, (displayWidth - side) / 2);
+    region->y = std::max(0, (displayHeight - side) / 2);
 }
 
 }  // namespace
@@ -70,8 +102,49 @@ bool RootCapture::start(const Options& options, std::string* reason) {
             delete probe;
         }
         if (probeWidth > 0 && probeHeight > 0) {
+            // The square has to be known before the stream is opened, because how small the recording may be made is
+            // derived from it: the square must arrive at the network with at least the pixels the network reads.
+            Region planned = options_.region;
+            if (planned.side <= 0) {
+                computeRegion(probeWidth, probeHeight, &planned, options_);
+            }
+            // How small the recording may be made.
+            //
+            // `screenrecord` costs a `glReadPixels` of the whole recorded surface per frame plus a per-pixel
+            // reduction, all proportional to the recorded area — that is the dominant cost of this route, and it is
+            // paid on a display that is mostly not the square the detector looks at. Recording smaller is therefore
+            // the largest saving available, and the limit on how small is the square: it must still arrive with at
+            // least as many pixels as the network reads, or the detector is fed an upscaled guess.
+            //
+            // The square is `regionSide` display pixels and the network wants `modelSize`. Recording at a scale of
+            // `modelSize / regionSide` makes the square arrive at exactly the network's size — the point past which
+            // more pixels buy nothing. It is capped at 1 (never record larger than the display) and floored so a
+            // pathological setting cannot ask for a 4-pixel picture.
+            const int recordWidth = probeWidth;
+            const int recordHeight = probeHeight;
+            int scaledWidth = recordWidth;
+            int scaledHeight = recordHeight;
+            if (planned.side > 0 && options_.modelSize > 0) {
+                const float wanted = static_cast<float>(options_.modelSize) /
+                                     static_cast<float>(planned.side);
+                if (wanted < 1.0f) {
+                    const float scale = std::max(wanted, kLeastRecordScale);
+                    // Even sizes, because `screenrecord` floors its own output to even and the mapping has to agree.
+                    scaledWidth = std::max(2, (static_cast<int>(static_cast<float>(probeWidth) * scale)) & ~1);
+                    scaledHeight = std::max(2, (static_cast<int>(static_cast<float>(probeHeight) * scale)) & ~1);
+                }
+            }
             std::string streamWhy;
-            source_ = ScreenSource::openWithScreenrecord(options_.screenrecordPath, probeWidth, probeHeight, &streamWhy);
+            source_ = ScreenSource::openWithScreenrecord(options_.screenrecordPath, probeWidth, probeHeight,
+                                                         scaledWidth, scaledHeight, &streamWhy);
+            if (source_ == nullptr && scaledWidth != probeWidth) {
+                // A phone whose screenrecord refuses a size it was given still gets the full-size stream.
+                logLine(options_.verbose, "streaming at %dx%d refused (%s), trying the display's own size",
+                        scaledWidth, scaledHeight, streamWhy.c_str());
+                streamWhy.clear();
+                source_ = ScreenSource::openWithScreenrecord(options_.screenrecordPath, probeWidth, probeHeight,
+                                                             &streamWhy);
+            }
             if (source_ == nullptr) {
                 logLine(options_.verbose, "streaming capture unavailable (%s), falling back to screencap",
                         streamWhy.c_str());
@@ -88,28 +161,17 @@ bool RootCapture::start(const Options& options, std::string* reason) {
     sourceDescription_ = source_->describe();
     logLine(options_.verbose, "capture source: %s", sourceDescription_.c_str());
 
-    const int displayWidth = source_->width();
-    const int displayHeight = source_->height();
+    const int displayWidth = source_->displayWidth();
+    const int displayHeight = source_->displayHeight();
 
     // The region: what the app asked for, or the square computeRoi() would have chosen — the detection zone's
     // diameter in display pixels, kept between the model's input size and 1.75 times it, centred on the screen.
     // Doing the same arithmetic here is what keeps the app and the helper from disagreeing about where the square is.
+    // It was worked out before the source was opened, because how small the stream may be recorded depends on the
+    // square's size; this call re-derives it against the size actually reported, which is the same number.
     region_ = options_.region;
     if (region_.side <= 0) {
-        const int shortEdge = std::min(displayWidth, displayHeight);
-        int maxSide = std::min(static_cast<int>(static_cast<float>(options_.modelSize) * 1.75f), shortEdge);
-        // The app's file was made for a particular side; a larger square would not fit the slots it allocated.
-        if (options_.sideMax > 0) {
-            maxSide = std::min(maxSide, options_.sideMax);
-        }
-        const int minSide = std::min(options_.modelSize, maxSide);
-        // One display pixel is one capture pixel on this route, so the zone's diameter is already in the right unit.
-        int side = static_cast<int>(2.0f * options_.zoneRadiusPx + 0.5f);
-        side = std::max(minSide, std::min(side, maxSide));
-        side &= ~1;   // even, so the centre lands on a pixel boundary, exactly as computeRoi does
-        region_.side = side;
-        region_.x = std::max(0, (displayWidth - side) / 2);
-        region_.y = std::max(0, (displayHeight - side) / 2);
+        computeRegion(displayWidth, displayHeight, &region_, options_);
     }
     if (region_.side <= 0 || region_.x < 0 || region_.y < 0 ||
         region_.x + region_.side > displayWidth || region_.y + region_.side > displayHeight) {

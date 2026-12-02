@@ -4,6 +4,71 @@ All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://k
 
 ## Unreleased
 
+### Changed — the shipped model is Robot Range V7
+
+V6 knew a teammate by the marker the game drew on it — a solid silhouette or a faint outline. With **no marker at
+all** it fell back on general appearance and got it badly wrong: 613 teammates labelled as enemies on the new footage.
+That is the worst error this app can make, because it only suppresses a box when the model says "teammate".
+
+V7 is trained on an 848-frame capture where teammates are mostly shown with no outline. Its labels come from two
+markers, each trusted only when actually drawn — cyan silhouette means teammate, a faint red rim hugging the body means
+enemy — and frames with neither are left unlabelled rather than guessed.
+
+At confidence 0.35 on that footage: enemy F1 0.747 → 0.950, teammate F1 0.124 → 0.950, teammates labelled as enemies
+613 → 6. On the older 10,682-image set it gives up about eight points of teammate recall (0.795 → 0.718); the trade is
+explicit and it is the right way round for the footage this build is for.
+
+The `.param` is byte for byte V6's, so the graph and the decoding are unchanged. V6 is retired.
+
+### Fixed — the stream is recorded at the size the detector needs, not at the display's
+
+This is the change that makes the root route worth using, and it is worth being exact about why the earlier work did
+not.
+
+Measured on the development machine, our side of the capture path — reading a frame off a pipe, cutting the square
+out, converting RGB to RGBA — costs **3.3 ms a frame** at 1600x2560, which is 579 fps. Everything else in that
+budget belongs to `screenrecord`, and what it does per frame is a `glReadPixels` of the whole recorded surface
+(15.6 MB), a per-pixel RGBA-to-RGB reduction, and a write of 11.7 MB. All of it is proportional to the recorded area,
+and almost all of that area is screen the detector never looks at.
+
+So `screenrecord` is now told to record smaller. The scale is `modelSize / regionSide` — enough that the square
+arrives with at least the pixels the network reads, and no more, because past that point the detector resizes it down
+again anyway. At the defaults that is a 400 px square against a 384 px input, so the display's 1600x2560 is recorded
+at 1536x2458: the square arrives at 384 px, and `screenrecord`'s readback and reduction drop from 15.6 MB to 14.4 MB
+per frame while its output shrinks from 11.7 MB to 11.3 MB.
+
+The saving is real but modest at the default detection radius, and that is the honest number: the scale is capped at
+1.0 because recording *larger* than the display is meaningless, so the win only grows as the square shrinks relative
+to the display. A player who narrows the detection zone gets a proportionally larger saving — at a 200 px square the
+scale is 1.92 and `screenrecord`'s work falls to about a quarter. The log line `screenrecord --raw-frames 1536x2458
+(display 1600x2560)` says what was chosen.
+
+The square is cut from the recorded picture at its scaled position and written back out **at the caller's size**,
+because the caller's buffer is that big and every consumer downstream reads it at that size. Nearest neighbour on the
+way back, deliberately: the detector resizes to the network's input regardless, so a smoother filter would cost time
+and be thrown away by the next resize.
+
+### Fixed — the capture ring's handshake, properly this time
+
+The ring tore a frame intermittently — roughly one run in six — from the day it was written. Two earlier attempts at
+it were wrong, and both are worth recording because they are the obvious wrong answers:
+
+1. **Skipping the newest slot and the one being read.** Not enough. The reader read `published` and *then* wrote
+   `readingSlot`, and in that gap the writer could publish and pick the slot the reader had just chosen.
+2. **A consistent two-word snapshot of `consumed` and `readingSlot`, plus a `writingSlot` marker.** Closer, but the
+   marker was checked by the reader *after* it claimed the slot, and between that check and the pixels being copied
+   the writer could finish publishing and start again on the same slot.
+
+What works is a handshake in which both sides claim and then check, so exactly one of them can be last:
+
+- the reader claims `readingSlot`, then checks the slot's sequence and that `writingSlot` is not this slot;
+- the writer claims `writingSlot`, then checks that `readingSlot` is not this slot, and drops the frame if it is;
+- `release()` advances `consumed` before clearing `readingSlot`, so a writer that sees the slot as free also sees the
+  frame as consumed.
+
+Twenty-five consecutive runs of `ring_never_tears_a_frame_between_two_threads` now report 0 torn frames; before, it
+failed about one run in six.
+
 ### Fixed — the root route reads the stream through a pipe, not a terminal
 
 The streaming capture used a pseudo-terminal, on the belief that `screenrecord` refuses to write its raw frames

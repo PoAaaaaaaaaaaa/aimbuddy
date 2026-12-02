@@ -1,1 +1,0 @@
-{"title":"Robot Range V6","description":"Separates enemies from teammates, including teammates shown only as a faint green outline. Class 0 is an enemy to track; class 1 is a teammate.","author":"PoA","version":6,"roles":["body","ignore"],"inputSize":384}

@@ -1,0 +1,1 @@
+{"title":"Robot Range V7","description":"Separates enemies from teammates, including teammates with no wallhack outline. Class 0 is an enemy to track; class 1 is a teammate.","author":"PoA","version":7,"roles":["body","ignore"],"inputSize":384}

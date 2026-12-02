@@ -40,6 +40,16 @@ public:
     virtual int height() const = 0;
 
     /**
+     * The display's own size, which the caller's region coordinates are expressed in.
+     *
+     * For every source but the streaming one this equals [width] and [height]: the picture it produces is the display
+     * at its own resolution. The streaming source can record at a smaller size — that is the whole point of it, see
+     * `ScreenrecordSource::open` — and then a caller's region has to be scaled into the picture it actually gets.
+     */
+    virtual int displayWidth() const { return width(); }
+    virtual int displayHeight() const { return height(); }
+
+    /**
      * Reads one picture into `rgba`, which must hold `width() * height() * 4` bytes, and stamps it with
      * `CLOCK_MONOTONIC` nanoseconds taken as close to the read as the source allows. False when the frame could not
      * be read, in which case the buffer is untouched.
@@ -85,6 +95,19 @@ public:
      */
     static ScreenSource* openWithScreenrecord(const std::string& path, int width, int height,
                                               std::string* reason);
+
+    /**
+     * The same, recording at `recordWidth` by `recordHeight` instead of at the display's own size.
+     *
+     * `screenrecord` costs a `glReadPixels` of the whole recorded surface per frame, plus a per-pixel reduction, plus
+     * the write — all of it proportional to the recorded area. Recording smaller is the largest single saving
+     * available on this route, and it is why the caller is given the display's size separately: the region it asks
+     * for is in display pixels, and [displayWidth]/[displayHeight] are what it maps through.
+     *
+     * Returns null, with `reason` set, when the stream cannot be started or does not begin with pixels.
+     */
+    static ScreenSource* openWithScreenrecord(const std::string& path, int displayWidth, int displayHeight,
+                                              int recordWidth, int recordHeight, std::string* reason);
 
 protected:
     ScreenSource() = default;
