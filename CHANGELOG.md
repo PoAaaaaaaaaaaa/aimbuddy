@@ -27,12 +27,13 @@ more cores than the phone has.
 makes SurfaceFlinger scale every frame into the virtual display, and on some phones that costs more than the smaller
 readback saves. Which is true here is worth measuring rather than assuming, and this is the switch that measures it.
 
-### Fixed — OpenMP is linked explicitly, and its absence is now loud
+### Verified — OpenMP is linked, and NCNN's threads are real
 
-The vendored NCNN archives reference five OpenMP symbols. `find_package(OpenMP)` was already called, but if it had
-ever failed the build would have linked anyway — the symbols resolve lazily — and the network would have run its
-convolutions one thread at a time, several times slower, with nothing anywhere saying so. The configure step now says
-which of the two happened, and warns loudly in the case that makes every detection slow.
+The vendored NCNN archives reference five OpenMP symbols, and `libomp.so` is in the built APK, so the CPU backend
+does run its convolutions across threads. This was checked rather than assumed: an earlier attempt to "fix" a
+suspected missing link turned out to add a second, keyword-signature `target_link_libraries` call that CMake refuses
+to mix with the plain ones already there, and the build failed at configure time. It was reverted; the existing link
+is correct and sufficient.
 
 ### Changed — the shipped model is Robot Range V7
 
