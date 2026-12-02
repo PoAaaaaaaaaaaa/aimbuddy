@@ -124,7 +124,7 @@ bool RootCapture::start(const Options& options, std::string* reason) {
             const int recordHeight = probeHeight;
             int scaledWidth = recordWidth;
             int scaledHeight = recordHeight;
-            if (planned.side > 0 && options_.modelSize > 0) {
+            if (options_.allowScaledRecord && planned.side > 0 && options_.modelSize > 0) {
                 const float wanted = static_cast<float>(options_.modelSize) /
                                      static_cast<float>(planned.side);
                 if (wanted < 1.0f) {
@@ -287,6 +287,8 @@ void RootCapture::captureLoop() {
         // had to be named before it was read: beginFrame takes the time the picture was taken, and the source only
         // knows that once it has the picture.
         const int64_t grabDoneNs = monotonicNs();
+        // Published so the app can tell the capture's cost from the detector's without reading a log that has rolled.
+        writer.setGrabNs(grabDoneNs - grabStartNs);
         writer.publish(captureNs);
         published_.store(writer.publishedCount(), std::memory_order_relaxed);
         dropped_.store(writer.droppedCount(), std::memory_order_relaxed);

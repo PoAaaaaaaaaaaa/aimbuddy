@@ -259,6 +259,8 @@ aimbuddy::DetectionPipeline& aimbuddy::pipeline() { return g_pipeline; }
 aimbuddy::SettingsStore& aimbuddy::settingsStore() { return g_settingsStore; }
 aimbuddy::touch::TouchLink& aimbuddy::touchLink() { return g_touchLink; }
 aimbuddy::AimLoop& aimbuddy::aimLoop() { return g_aimLoop; }
+
+float aimbuddy::rootCaptureGrabMs() { return g_rootCapture.grabMs(); }
 const std::string& aimbuddy::settingsPath() { return g_settingsPath; }
 
 extern "C" {
@@ -648,12 +650,14 @@ JNIEXPORT void JNICALL Java_com_aimbuddy_NativeBridge_rootCaptureStop(JNIEnv* /*
 
 /** @brief Frames the root route has copied into the pipeline, and how many it never reached. */
 JNIEXPORT jlongArray JNICALL Java_com_aimbuddy_NativeBridge_rootCaptureStats(JNIEnv* env, jclass /* clazz */) {
-    jlong values[2];
+    jlong values[3];
     values[0] = static_cast<jlong>(g_rootCapture.framesTaken());
     values[1] = static_cast<jlong>(g_rootCapture.framesDropped());
-    jlongArray result = env->NewLongArray(2);
+    // Microseconds, as a long: the JNI has no float array here and the precision that matters is a millisecond.
+    values[2] = static_cast<jlong>(g_rootCapture.grabMs() * 1000.0f);
+    jlongArray result = env->NewLongArray(3);
     if (result != nullptr) {
-        env->SetLongArrayRegion(result, 0, 2, values);
+        env->SetLongArrayRegion(result, 0, 3, values);
     }
     return result;
 }

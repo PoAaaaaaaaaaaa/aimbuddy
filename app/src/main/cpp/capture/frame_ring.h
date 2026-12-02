@@ -79,6 +79,18 @@ struct RingHeader {
     std::atomic<uint64_t> dropped{0};
     /// Steady-clock nanoseconds of the newest frame's first pixel, as the producer saw it.
     std::atomic<int64_t> captureNs{0};
+
+    /**
+     * How long the producer's `grabSquare` took on the newest frame, in nanoseconds.
+     *
+     * This is the number that says whether the capture or the detector is the bottleneck, and it is here rather than
+     * only in the log because the log is a ring buffer that rolls: a player who reports "5 detections a second" has
+     * usually played long enough that the lines explaining it are gone. The app reads this and can say what it is.
+     *
+     * It covers everything between asking for a frame and having its pixels: waiting for `screenrecord` to produce
+     * one, reading it off the pipe, cutting the square out, converting it to RGBA.
+     */
+    std::atomic<int64_t> grabNs{0};
 };
 
 /// What a slot holds, ahead of its pixels.
@@ -122,6 +134,7 @@ public:
         header_->consumed.store(0, std::memory_order_relaxed);
         header_->dropped.store(0, std::memory_order_relaxed);
         header_->captureNs.store(0, std::memory_order_relaxed);
+        header_->grabNs.store(0, std::memory_order_relaxed);
         header_->readingSlot.store(RingHeader::kNoSlot, std::memory_order_relaxed);
         header_->writingSlot.store(RingHeader::kNoSlot, std::memory_order_relaxed);
         header_->slotCount = static_cast<uint32_t>(slotCount);
@@ -291,6 +304,13 @@ public:
         // Cleared last. A consumer that has already claimed this slot re-checks it before handing the pixels out, so
         // the frame only becomes readable once this store lands.
         header_->writingSlot.store(RingHeader::kNoSlot, std::memory_order_release);
+    }
+
+    /// Records how long the newest frame's pixels took to obtain. See [RingHeader::grabNs].
+    void setGrabNs(int64_t ns) {
+        if (header_ != nullptr) {
+            header_->grabNs.store(ns, std::memory_order_relaxed);
+        }
     }
 
     uint64_t publishedCount() const {

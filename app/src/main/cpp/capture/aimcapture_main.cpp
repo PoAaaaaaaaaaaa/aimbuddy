@@ -24,7 +24,8 @@ namespace {
 void printUsage(const char* program) {
     std::fprintf(stderr,
                  "usage: %s --ring <path> [--screencap <path>] [--screenrecord <path>] [--region <x> <y> <side>]\n"
-                 "          [--side-max N] [--model-size N] [--zone-radius N] [--max-fps N] [--no-stream] [--verbose]\n",
+                 "          [--side-max N] [--model-size N] [--zone-radius N] [--max-fps N] [--no-stream]\n"
+                 "          [--no-scaled-record] [--verbose]\n",
                  program);
 }
 
@@ -72,6 +73,8 @@ int main(int argc, char** argv) {
             options.screenrecordPath = argv[++i];
         } else if (name == "--no-stream") {
             options.useStreaming = false;
+        } else if (name == "--no-scaled-record") {
+            options.allowScaledRecord = false;
         } else if (name == "--side-max" && hasValue) {
             options.sideMax = std::atoi(argv[++i]);
         } else if (name == "--model-size" && hasValue) {

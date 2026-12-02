@@ -4,6 +4,36 @@ All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://k
 
 ## Unreleased
 
+### Added — the readout says how long the capture took
+
+`grab <ms>` now sits beside the frame age, and `Pipeline:` lines in the log split the age into the time spent waiting
+for a frame and the time spent in the network.
+
+This exists because three rounds of work on the capture route were aimed without it. A frame age of 190 ms says
+nothing about *which* half is slow: a 190 ms age with a 30 ms inference means frames are arriving 160 ms apart, and the
+same age with a 180 ms inference means the capture is fine and the network is the whole problem. The two are now
+reported apart, and `RingHeader::grabNs` carries the capture's own cost so the app can show it without depending on a
+log buffer that has rolled.
+
+### Changed — inference may use five fast cores, not three
+
+The cap exists so the game keeps cores of its own, and it still does: on this phone's six-core cluster, five leaves one
+for the game and the system. Three ran the network on half the fast cores it had. `fastCoreThreadCount` never asks for
+more cores than the phone has.
+
+### Changed — the recording size is now a switch, so the two can be measured
+
+`--no-scaled-record` makes the helper record at the display's own size. A recording that is not the display's size also
+makes SurfaceFlinger scale every frame into the virtual display, and on some phones that costs more than the smaller
+readback saves. Which is true here is worth measuring rather than assuming, and this is the switch that measures it.
+
+### Fixed — OpenMP is linked explicitly, and its absence is now loud
+
+The vendored NCNN archives reference five OpenMP symbols. `find_package(OpenMP)` was already called, but if it had
+ever failed the build would have linked anyway — the symbols resolve lazily — and the network would have run its
+convolutions one thread at a time, several times slower, with nothing anywhere saying so. The configure step now says
+which of the two happened, and warns loudly in the case that makes every detection slow.
+
 ### Changed — the shipped model is Robot Range V7
 
 V6 knew a teammate by the marker the game drew on it — a solid silhouette or a faint outline. With **no marker at

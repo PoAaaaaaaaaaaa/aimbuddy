@@ -268,11 +268,22 @@ constexpr float kReadoutPaddingEm = 0.3f;
 /// and which processor runs the network, in a small label at the top right.
 void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     const aimbuddy::DetectionPipeline::Stats stats = aimbuddy::pipeline().stats();
-    char text[64];
+    char text[96];
     const bool gpu = std::strncmp(stats.backend, "GPU", 3) == 0;
     const bool colour = std::strcmp(stats.backend, "Colour") == 0;
-    std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs,
-                  stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU")));
+    // The capture's own cost, when the root route is feeding the pipeline. It is shown beside the rest because it is
+    // the number that says which half to look at: a 190 ms frame age with a 150 ms grab is a capture problem, and the
+    // same age with a 150 ms inference is a model problem. Without it the two are indistinguishable from the readout,
+    // and that is how three rounds of work went into the wrong half.
+    const float grabMs = aimbuddy::rootCaptureGrabMs();
+    if (grabMs > 0.0f) {
+        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s  grab %.0f", stats.detectionsPerSecond,
+                      stats.frameAgeMs, stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU")),
+                      grabMs);
+    } else {
+        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs,
+                      stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU")));
+    }
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize();
     const float padding = kReadoutPaddingEm * size;

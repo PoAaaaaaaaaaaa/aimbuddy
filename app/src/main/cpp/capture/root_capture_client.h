@@ -74,6 +74,14 @@ public:
     /// Frames the helper replaced before this side reached them.
     uint64_t framesDropped() const { return dropped_.load(std::memory_order_relaxed); }
 
+    /**
+     * How long the helper took to obtain the newest frame's pixels, in milliseconds.
+     *
+     * The one number that separates a slow capture from a slow detector. Read from the ring's header, which the
+     * helper writes every frame; zero before the helper has published one.
+     */
+    float grabMs() const;
+
     /// The side of the square every frame holds, in pixels; 0 before the helper has formatted the ring.
     int side() const { return side_; }
 

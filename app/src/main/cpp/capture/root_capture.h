@@ -68,6 +68,15 @@ public:
         int modelSize = 384;
         /// The player's detection-zone radius, in display pixels, which sets the square's size.
         float zoneRadiusPx = 200.0f;
+        /**
+         * Whether the stream may be recorded smaller than the display.
+         *
+         * On by default, because `screenrecord` pays a `glReadPixels` of the whole recorded surface per frame. But a
+         * size that is not the display's also makes SurfaceFlinger scale every frame into the virtual display, and on
+         * some phones that costs more than it saves — so it can be turned off, and the two are worth measuring rather
+         * than assuming. `--no-scaled-record` is the command-line form.
+         */
+        bool allowScaledRecord = true;
         /// Most frames a second to publish. Zero publishes every frame read.
         float maxFps = 0.0f;
         /// Print each step to standard error.

@@ -200,6 +200,28 @@ endif()
 target_include_directories(esp_native SYSTEM PRIVATE ${LITERT_INCLUDE_DIR})
 target_link_libraries(esp_native ${CMAKE_DL_LIBS})
 
+# =============================================================================
+# OpenMP.
+#
+# The vendored NCNN archives were built with OpenMP: they reference omp_get_num_threads, omp_set_num_threads,
+# omp_get_thread_num, omp_get_dynamic and omp_set_dynamic, and nothing else in this build provides those. The NDK
+# ships them in libomp, and it must be linked *and* the compiler told to use it, because the OpenMP runtime is what
+# actually spreads a convolution across threads — `opt.num_threads` only says how many it would like.
+#
+# Without this the archives still link, because the five symbols resolve lazily, and the network then runs its
+# convolutions one thread at a time: a YOLO26n at 384x384 that should take 10-20 ms on a modern phone takes 150-200,
+# which is exactly the shape of the "5 detections a second, 191 ms" report this was found from. Nothing in the app
+# could tell, because the detector was doing the only thing it was able to do.
+# =============================================================================
+find_package(OpenMP)
+if(OpenMP_CXX_FOUND)
+    message(STATUS "OpenMP found: NCNN's convolutions run on ${OpenMP_CXX_FLAGS}")
+    target_link_libraries(esp_native PRIVATE OpenMP::OpenMP_CXX)
+else()
+    message(WARNING "OpenMP not found: NCNN will run its convolutions on one thread, several times slower. "
+                    "Check that the NDK's libomp is present for this ABI.")
+endif()
+
 # Hooks that let a test scene stand in for the model. Only debug builds switch them on.
 option(AIMBUDDY_DEBUG_HOOKS "Compile the testing hooks" OFF)
 if(AIMBUDDY_DEBUG_HOOKS)

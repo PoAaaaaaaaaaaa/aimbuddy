@@ -122,6 +122,17 @@ void RootCaptureClient::copyLoop() {
     running_.store(false, std::memory_order_release);
 }
 
+float RootCaptureClient::grabMs() const {
+    if (mapping_ == nullptr) {
+        return 0.0f;
+    }
+    const auto* header = static_cast<const RingHeader*>(mapping_);
+    if (header->magic != RingHeader::kMagic) {
+        return 0.0f;
+    }
+    return static_cast<float>(header->grabNs.load(std::memory_order_relaxed)) * 1e-6f;
+}
+
 void RootCaptureClient::stop() {
     stopRequested_.store(true, std::memory_order_release);
     if (worker_.joinable()) {

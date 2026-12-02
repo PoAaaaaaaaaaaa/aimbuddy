@@ -19,6 +19,15 @@ namespace aimbuddy {
  */
 DetectionPipeline& pipeline();
 SettingsStore& settingsStore();
+
+/**
+ * How long the root capture helper took to obtain the newest frame's pixels, in milliseconds; 0 when the root route
+ * is not feeding the pipeline.
+ *
+ * The one number that tells a slow capture from a slow detector. The readout shows it beside the frame age so the two
+ * can be told apart at a glance — see drawPerformanceReadout in renderer/imgui_menu.cpp.
+ */
+float rootCaptureGrabMs();
 touch::TouchLink& touchLink();
 AimLoop& aimLoop();
 

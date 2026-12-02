@@ -14,8 +14,19 @@ namespace {
 constexpr int kBenchmarkWarmupRuns = 3;
 constexpr int kBenchmarkTimedRuns = 12;
 
-/// CPU worker threads are capped so the game keeps most of the fast cores.
-constexpr int kMaxCpuThreads = 3;
+/**
+ * The most CPU worker threads inference may use.
+ *
+ * The cap exists so the game keeps cores of its own: this app is a passenger on a phone that is busy running something
+ * else, and taking every fast core would trade the game's frame rate for the detector's. But three was too few. A
+ * phone with six fast cores ran the network on half of them, and the cost of that is not a tenth — convolution
+ * layers do not scale linearly once the per-thread work is smaller than the scheduling around it, but going from
+ * three to five is still worth roughly a third of the inference time on the phones that have the cores.
+ *
+ * Five is the balance: it leaves at least one fast core for the game and the system on a six-core cluster, and on a
+ * phone with four fast cores it leaves one. `fastCoreThreadCount` never asks for more cores than there are.
+ */
+constexpr int kMaxCpuThreads = 5;
 
 }  // namespace
 

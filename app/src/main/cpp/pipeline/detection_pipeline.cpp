@@ -471,8 +471,20 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
 
     if (finishedNs - lastLogNs_ >= kStatsLogIntervalNs) {
         const Stats snapshot = stats();
-        LOGI("Pipeline: %.1f detections/s, inference %.1f ms, frame age %.1f ms, %llu frames replaced, %s, %s",
-             snapshot.detectionsPerSecond, snapshot.inferenceMs, snapshot.frameAgeMs,
+        // Where the delay goes, split into the two things it can be.
+        //
+        // `frame age` is capture-to-result and says nothing about *which* half is slow: a 190 ms age with a 30 ms
+        // inference means the frames are arriving 160 ms apart, and a 190 ms age with a 180 ms inference means the
+        // capture is fine and the network is the whole problem. The two are logged apart so that question is answered
+        // by the log rather than guessed at — the earlier rounds on this route optimised the capture while the
+        // number that mattered was the inference, and there was nothing in the log to say so.
+        const float arrivalGapMs = detectionsPerSecond_.load(std::memory_order_relaxed) > 0.0f
+                                       ? 1000.0f / detectionsPerSecond_.load(std::memory_order_relaxed)
+                                       : 0.0f;
+        const float waitingMs = snapshot.frameAgeMs - snapshot.inferenceMs;
+        LOGI("Pipeline: %.1f detections/s (%.1f ms apart), inference %.1f ms, frame age %.1f ms "
+             "(%.1f ms waiting for a frame), %llu frames replaced, %s, %s",
+             snapshot.detectionsPerSecond, arrivalGapMs, snapshot.inferenceMs, snapshot.frameAgeMs, waitingMs,
              static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend,
              stagesOverlap_.load(std::memory_order_relaxed)
                  ? "CPU and network overlapped"
