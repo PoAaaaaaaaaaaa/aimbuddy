@@ -59,24 +59,18 @@ object BundledModels {
     /**
      * The models this build carries.
      *
-     * `robot-range-v7` is the model this build ships. Same graph as V6 — byte for byte the same `.param`, so the same
-     * `(6, 3024)` output and the same decoding — with new weights.
+     * `robot-range-v10` is the model this build ships: a YOLO26**s** export, INT8-quantized, at the same 384 px input
+     * and the same `(6, 3024)` output as V7 — so the same decoding, the same roles, and nothing below the catalog
+     * notices the change.
      *
-     * What it fixes is the case V6 could not handle at all: a teammate the game draws **no marker** on. V6 knew a
-     * teammate by its marker, a solid silhouette or a faint outline; with neither, it fell back on general appearance
-     * and got it badly wrong — 613 teammates labelled as enemies on the new footage. That is the worst error this app
-     * can make, because it only suppresses a box when the model says "teammate".
+     * What it fixes is the split V7 could not make: V7 learned "teammate" from a cyan marker or a filled silhouette
+     * and misread the rest, and it misread a red *rim* as readily as a red body. V10's labels come from a stricter
+     * reading of the same two markers — a red or orange rim hugging the body is an enemy, cyan or no rim at all is a
+     * teammate — and it is trained at a larger capacity, so the enemy/teammate split holds up at the small on-screen
+     * sizes that V7 was weakest at. The V9 weights this was built from were the same idea at 768 px with a P2 head;
+     * V10 gets the accuracy without the fourth-scale cost, which is why the app still runs at 384.
      *
-     * V7 is trained on an 848-frame capture where teammates are mostly shown with no outline. Its labels come from two
-     * markers, each trusted only when actually drawn — a cyan silhouette means teammate, a faint red rim hugging the
-     * body means enemy — and frames with neither marker are left unlabelled rather than guessed, so the model learns
-     * bare-body appearance only from frames where a marker confirmed the answer.
-     *
-     * On that footage, at confidence 0.35: enemy F1 0.747 → 0.950, teammate F1 0.124 → 0.950, and teammates labelled
-     * as enemies 613 → 6. On the older 10,682-image set it gives up about eight points of teammate recall (0.795 →
-     * 0.718) — the trade is explicit, and it is the right way round for the footage this build is for.
-     *
-     * V6 and everything before it are retired rather than kept alongside: each misreads teammates more often, and a
+     * V7 and everything before it are retired rather than kept alongside: each misreads teammates more often, and a
      * player who stayed on one would keep the error this build exists to remove. [retired] has the mechanism.
      *
      * Its output is `(6, 3024)`: four box values and two class scores per anchor, which the app reads as
@@ -86,23 +80,31 @@ object BundledModels {
      *
      * `inputSize: 384` skips the detector's probe over 256/320/384/416/512/640, and `inferInputSize(3024)` agrees:
      * `(384/8)² + (384/16)² + (384/32)² = 2304 + 576 + 144 = 3024`.
+     *
+     * It is INT8. Every convolution in the `.param` carries `int8_scale_term=2` and the weights in the `.bin` are one
+     * byte each (9,449,184 weights in 9,620,448 bytes), so ncnn runs its int8 kernels — `use_int8_inference` is on by
+     * default and this build does not turn it off. That is what makes a YOLO26s fit in the frame budget: measured on
+     * the graph, V7 is 0.96 GMAC and V10 is 3.72 GMAC at the same 384 px input, and at fp32 that would be four times
+     * the work for the same latency. On a phone whose CPU lacks the int8 dot-product kernels ncnn falls back to
+     * dequantizing to fp32, which is correct but slow; `docs/BundledModel.md` says what that looks like and how to
+     * tell it from the timing the app reports.
      */
     val all: List<BundledModel> = listOf(
         BundledModel(
-            id = "robot-range-v7",
-            title = "Robot Range V7",
-            description = "Tells enemies from teammates, including teammates the game draws no marker on at all. Class 0 is an enemy to track, class 1 a teammate to leave alone.",
+            id = "robot-range-v10",
+            title = "Robot Range V10",
+            description = "YOLO26s INT8. Enemies wear red or orange rims, teammates cyan or none. Class 0 is an enemy to track, class 1 a teammate to leave alone.",
             author = "PoA",
-            version = 7,
+            version = 10,
             inputSize = 384,
             roles = listOf("body", "ignore"),
             files = listOf(
-                BundledFile("models/robot-range-v7/model.param", "model.param", 26393L,
-                    "95beb608aaef8551d3b6b64798b3cf831057dbfc318e0b4ef0127879be1d574d"),
-                BundledFile("models/robot-range-v7/model.bin", "model.bin", 9596608L,
-                    "8c338b487ec558c3f436da73a566be61c89223d587f7edd8edcd0635cfe940e8"),
-                BundledFile("models/robot-range-v7/model.json", "model.json", 245L,
-                    "1d300cdb4b9ead024ca115625050bbe298fd676562bcece008ad7e1209d9f868"),
+                BundledFile("models/robot-range-v10/model.param", "model.param", 23609L,
+                    "4156d53a8be2e5756714f08f16af3e06bd50ef31183123361270b33f963e94ad"),
+                BundledFile("models/robot-range-v10/model.bin", "model.bin", 9620448L,
+                    "673aae95f6a1e685874253010acc35b0cd0bb4782b40b664465b9b8581cf1591"),
+                BundledFile("models/robot-range-v10/model.json", "model.json", 288L,
+                    "6483b994d391e31ac9cf267576ea8a29fde59d4f603f520a2ea1492c782b0973"),
             ),
         ),
     )
@@ -112,7 +114,8 @@ object BundledModels {
      * that is no longer shipped would otherwise sit in `files/models` for ever, listed and selectable.
      */
     private val retired: List<String> =
-        listOf("robot-range-384", "robot-range-v2", "robot-range-v4", "robot-range-v5", "robot-range-v6")
+        listOf("robot-range-384", "robot-range-v2", "robot-range-v4", "robot-range-v5", "robot-range-v6",
+               "robot-range-v7")
 
     private const val PREFS_NAME = "aimbuddy_bundled"
     /** The version of each bundled model that is on disk, by id. */

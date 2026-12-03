@@ -367,3 +367,16 @@ TEST(input_size_follows_from_the_anchor_count) {
     CHECK(inferInputSize(100) == 0);
     CHECK(inferInputSize(0) == 0);
 }
+
+TEST(input_size_follows_from_the_anchor_count_with_a_fourth_scale) {
+    // A model with a P2 head detects at stride 64 as well, which adds (S/64)^2 anchors: at 768 px that is
+    // 9216 + 2304 + 576 + 144 = 12240, where three scales at the same size give 12096. Before this, the fourth scale
+    // was not tried, the size came out as 0, and a model that is only meant to run at 768 px was probed at 256.
+    CHECK(inferInputSize(12240) == 768);   // 9216 + 2304 + 576 + 144
+    CHECK(inferInputSize(5440) == 512);    // 4096 + 1024 + 256 + 64
+    CHECK(inferInputSize(3060) == 384);    // 2304 + 576 + 144 + 36
+    // And the three-scale sizes are unchanged, which is what every model shipped so far relies on.
+    CHECK(inferInputSize(3024) == 384);
+    CHECK(inferInputSize(4725) == 480);    // 3600 + 900 + 225, and 480 is not a multiple of 64, so there is no fourth
+                                           // scale to add: the three-scale answer has to stay reachable
+}

@@ -2,6 +2,71 @@
 
 All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-03
+
+### Changed — the bundled model is V10, a YOLO26s at INT8
+
+`robot-range-v10` replaces `robot-range-v7`. Same 384 px input, same `(6, 3024)` output, same roles, so nothing below
+the catalog changed: the decoder, the tracker and the screens cannot tell them apart. V7 is on
+`BundledModels.retired`, so an upgrade deletes its folder and catalog entry on the first start instead of leaving a
+model that misreads teammates selectable.
+
+The weights are INT8 — every convolution carries `int8_scale_term=2` and 9,449,184 weights occupy 9,620,448 bytes — so
+ncnn runs its int8 kernels. That is what makes a graph four times the size affordable: measured on the `.param`, 3.72
+GMAC against V7's 0.96 GMAC at the same input. On a CPU without the int8 dot-product extension ncnn dequantizes to
+fp32, which is correct and slower; the Info tab's inference figure says which one a phone is getting.
+
+No per-class precision or recall for V10 is recorded in this repository, and `docs/BundledModel.md` no longer prints
+the V6 table as if it were V10's. The 0.35 confidence default was chosen for V6 and is now a starting point rather
+than a tuned figure.
+
+### Added — `inferInputSize` understands a fourth detection scale
+
+A model with a P2 head detects at stride 64 as well, which adds `(S/64)²` anchors: 12240 at 768 px, where three scales
+give 12096. The function only tried three scales, so such a model's size came out as 0 and the detector probed it at
+256. Both formulas are now tried, three first; they never collide over the whole 64–1280 px search range, which a test
+pins down. This is what the V9 weights needed, and it is kept because a model that is only meant to run at 768 px would
+otherwise be fed 256.
+
+### Fixed — a burst of fire made the assist drop a near target and keep a far one
+
+The field of view is a distance on the screen, and a target is not. Two body heights off the crosshair is 600 px on a
+300 px target and 40 px on a 20 px one, so a 4200 px/s burst threw a near target past the 500 px field, the assist let
+go at 0.40 s, and it never came back: 27.8 body heights of error at the end of a two-second burst, and still 27.8 a
+second after the burst stopped. A target further away survived the same burst untouched, because in pixels it never
+went far.
+
+A locked target — and any target while the scene is being pushed, which is when a lock has most likely just been lost —
+is now reached for over a field measured in its own body heights as well, capped at three times `fovRadiusPx` so a
+small field still means a small field and a field of zero stays zero. The same burst now holds 2.7 body heights during
+it and 0.9 a second after, and the target is never dropped.
+
+### Fixed — the push was judged too late to matter
+
+Whether the scene is being dragged by something other than the assist was decided only after a target had been taken
+up. That is the wrong way round: the step on which it matters most is the one after the lock was lost because of the
+drag. It is now judged before a target is chosen, and the last target's height is remembered for a second so the
+threshold still knows what a push looks like across a lost lock.
+
+### Fixed — a finger slower than the push can never catch up
+
+While the scene was being dragged faster than the finger's speed limit, the finger could not hold station however long
+it was held down, and it was lifted every time it reached the edge of its 250 px circle — a moment in which nothing
+pulls at all. Under sustained fire that is the whole race. When a push has carried the target past the player's field,
+the speed limit now grows to out-run the push and the circle grows to last a whole burst. Both are gated on the target
+being out of the player's field on purpose: a player's own thumb also drags the scene, and letting the leash out for
+that would change how the camera's response is measured during ordinary play.
+
+Measured on the simulated game, the worst sustained burst (24 body heights a second for two seconds) at a 300 px
+target went from 47.9 body heights of error with the finger down 0% of the time, to 4.3 body heights with the finger
+down 95% of the time and the error gone within a second of the burst ending.
+
+### Fixed — the native tests build on a host machine again
+
+`run.sh` needed three Android headers that a Linux host does not have. It now compiles with the ones it can find and
+the tests pass with `clang++`; `g++` 13 still trips a `-Wmaybe-uninitialized` in `tracker.cpp` that is a false
+positive on a fully written array, so the script is documented for `clang++`.
+
 ## [0.3.6] - 2026-12-02
 
 ### Fixed — the recording size is only scaled when the saving is worth the resampling

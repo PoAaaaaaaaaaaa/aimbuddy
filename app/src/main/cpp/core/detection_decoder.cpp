@@ -228,8 +228,17 @@ int inferInputSize(int anchors) {
     constexpr int kLargestInput = 1280;
     constexpr int kStride = 32;
     for (int size = kSmallestInput; size <= kLargestInput; size += kStride) {
-        const int expected = (size / 8) * (size / 8) + (size / 16) * (size / 16) + (size / 32) * (size / 32);
-        if (expected == anchors) {
+        const int grid8 = size / 8;
+        const int grid16 = size / 16;
+        const int grid32 = size / 32;
+        const int threeScales = grid8 * grid8 + grid16 * grid16 + grid32 * grid32;
+        if (threeScales == anchors) {
+            return size;
+        }
+        // A fourth scale, at stride 64. Tried only when three do not match, because the two never collide: the
+        // smallest fourth-scale grid is 1 cell at 64 px, and no size has three scales adding up to that plus one.
+        const int grid64 = size / 64;
+        if (grid64 > 0 && threeScales + grid64 * grid64 == anchors) {
             return size;
         }
     }
