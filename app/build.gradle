@@ -244,6 +244,17 @@ android {
             // Shizuku or root must be able to execute, and only a file on disk can be executed.
             useLegacyPackaging = true
             pickFirsts += ['**/libc++_shared.so']
+            // No libomp.so in the APK at all.
+            //
+            // LiteRT ships one and the NDK ships another, and they are different builds: 975,976 bytes against
+            // 1,205,616. ncnn's int8 convolution kernels call the OpenMP runtime directly, so whichever one ends up in
+            // the process has to be the one the archive was compiled against. Packaging LiteRT's made those calls land
+            // on a runtime with a different internal layout, which faults on the first int8 convolution — the SIGSEGV
+            // in `load_model` that happened on the device and not on a host.
+            //
+            // The native build now links the NDK's libomp.a statically (see CMakeLists.txt), so the only OpenMP
+            // runtime in the process is the one inside libesp_native.so. Nothing needs to be packaged.
+            excludes += ['**/libomp.so']
         }
         resources {
             // Strip unnecessary resource files from the APK
@@ -319,3 +330,4 @@ dependencies {
     liteRt "com.google.ai.edge.litert:litert:${liteRtVersion}@aar"
     liteRt "com.google.ai.edge.litert:litert-gpu:${liteRtVersion}@aar"
 }
+

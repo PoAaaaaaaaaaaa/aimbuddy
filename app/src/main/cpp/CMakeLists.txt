@@ -241,10 +241,38 @@ if(MEDIANDK_LIB)
     target_link_libraries(esp_native ${MEDIANDK_LIB})
 endif()
 
-# Link OpenMP if available (NCNN uses it for multi-core CPU inference)
+# =============================================================================
+# OpenMP, linked statically.
+#
+# The vendored NCNN archive calls the OpenMP runtime directly: its int8 convolution kernels are `__kmpc_*` call sites,
+# resolved when the library loads. Linking the shared libomp means whatever libomp.so ends up in the APK at load time
+# has to be the same build the archive was compiled against, and it is not — LiteRT ships its own, 975,976 bytes
+# against the NDK's 1,205,616, and packaging that one made every int8 convolution call into a runtime with a
+# different internal layout. The result was a SIGSEGV inside `load_model`, on the device only.
+#
+# A static libomp removes the question. There is no libomp.so to get wrong, no merge order to depend on, and no
+# version skew between the archive and the runtime.
+# =============================================================================
 find_package(OpenMP)
 if(OpenMP_CXX_FOUND)
-    target_link_libraries(esp_native OpenMP::OpenMP_CXX)
+    # Prefer the static archive when the toolchain has one. NDK r26 and later ship `libomp.a` beside `libomp.so` for
+    # every ABI; the location below is the one the NDK's own clang uses.
+    get_filename_component(_ndk_root "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
+    get_filename_component(_ndk_root "${_ndk_root}" DIRECTORY)
+    get_filename_component(_ndk_root "${_ndk_root}" DIRECTORY)
+    set(_omp_static "${_ndk_root}/lib/clang/17/lib/linux/aarch64/libomp.a")
+    if(EXISTS "${_omp_static}")
+        message(STATUS "Linking OpenMP statically from ${_omp_static}")
+        target_link_libraries(esp_native "${_omp_static}")
+        # The archive needs the usual system pieces that the shared one pulled in by itself.
+        target_link_libraries(esp_native dl m)
+    else()
+        message(WARNING "No static libomp.a in the NDK; falling back to the shared runtime, which LiteRT also ships "
+                        "and which is a different build. Check that the packaged libomp.so is the NDK's.")
+        target_link_libraries(esp_native OpenMP::OpenMP_CXX)
+    endif()
+else()
+    message(WARNING "OpenMP not found: NCNN will run its convolutions on one thread, several times slower.")
 endif()
 
 # =============================================================================
