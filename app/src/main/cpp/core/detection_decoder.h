@@ -46,14 +46,9 @@ struct DecodeParams {
 bool inferDecodeSpec(const float* data, int rows, int cols, bool endToEnd, DecodeSpec* spec);
 
 /**
- * Network input side implied by the number of anchors of a model with strides 8, 16, 32 and optionally 64
- * (an input of S pixels gives (S/8)^2 + (S/16)^2 + (S/32)^2 anchors, plus (S/64)^2 when the model detects at a
- * fourth scale). Returns 0 when no multiple of 32 matches, for example a model with a scale this does not know.
- *
- * The fourth scale is not optional in practice: a model trained with a P2 head — the one that finds a target thirty
- * pixels tall across a street, which is the whole point of the model this was written for — has 12240 anchors at
- * 768 px, and three scales at 768 px give 12096. Assuming three scales made that model's input size come out as 0,
- * and a size of 0 is what the detector then has to guess at.
+ * Network input side implied by the number of anchors of a model with strides 8, 16 and 32
+ * (an input of S pixels gives (S/8)^2 + (S/16)^2 + (S/32)^2 anchors). Returns 0 when no
+ * multiple of 32 matches, for example a model with extra detection scales.
  */
 int inferInputSize(int anchors);
 

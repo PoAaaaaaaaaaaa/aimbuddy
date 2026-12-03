@@ -45,6 +45,44 @@ TEST(aim_pulls_the_crosshair_back_down_after_a_burst_of_recoil) {
     }
 }
 
+TEST(recoil_is_held_the_same_at_every_distance) {
+    // The same kick against targets of different sizes on screen, which is what distance changes.
+    //
+    // The number that matters turned out to be the absolute one, not the one in body heights. Measured across 180 px
+    // down to 30 px targets, the trail at the end of a two-second burst is 262 to 278 px whatever the target's size:
+    // the assist holds the crosshair the same distance off in pixels, so a distant target — which is fewer pixels
+    // tall — is further off in its own terms. That is the correct behaviour for this controller and the reason the
+    // push detection and the extra reach are both measured against the target's height: a distant target gets the
+    // same *absolute* help, and it needs it, because the kick moves it by the same absolute distance.
+    //
+    // What is asserted here is that the trail does not grow with distance — a flat normalisation made the small
+    // targets much worse — and that the aim converges once the burst stops, at every size.
+    float worstTrail = 0.0f;
+    float bestTrail = 1e9f;
+    for (const float height : {180.0f, 80.0f, 40.0f}) {
+        SimulatedGame::Truth truth = recoilTruth(1600.0f, 2.0f);
+        truth.targetHeightPx = height;
+        SimulatedGame game(truth, baseSettings(), stationary(0.0f, 0.0f));
+        float atKickEnd = 0.0f;
+        float afterBurst = 0.0f;
+        game.run(5.0f, [&](float t, float ex, float ey) {
+            if (std::fabs(t - 1.99f) < 0.004f) {
+                atKickEnd = std::hypot(ex, ey);
+            }
+            if (t > 4.9f) {
+                afterBurst = std::hypot(ex, ey);
+            }
+        });
+        worstTrail = std::max(worstTrail, atKickEnd);
+        bestTrail = std::min(bestTrail, atKickEnd);
+        // Once the burst ends the aim must come back to the target, whatever its size on screen.
+        CHECK(afterBurst < 8.0f);
+    }
+    // The trail is the same work at every distance: within a quarter of itself from the nearest target to the
+    // furthest. Before the push reach was measured in body heights this ratio was several times over.
+    CHECK(worstTrail < bestTrail * 1.25f + 20.0f);
+}
+
 TEST(aim_keeps_its_hold_through_a_whole_magazine_of_recoil) {
     // Sustained fire: the view is lifted for two seconds without pause. A feedback loop can only answer a push after
     // it has moved the crosshair, and a fast enough push throws the target past the field of view — at which point

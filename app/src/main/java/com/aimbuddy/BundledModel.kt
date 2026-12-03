@@ -59,19 +59,24 @@ object BundledModels {
     /**
      * The models this build carries.
      *
-     * `robot-range-v10` is the model this build ships: a YOLO26**s** export, INT8-quantized, at the same 384 px input
-     * and the same `(6, 3024)` output as V7 — so the same decoding, the same roles, and nothing below the catalog
-     * notices the change.
+     * `robot-range-v10` is the model this build ships. Same graph as V7 — the same 320 layers, the same 3024 anchors
+     * and the same two classes, so the same decoding — with new weights and a different `.param`, and it is the first
+     * of these built from a `s`-scale backbone rather than an `n`-scale one.
      *
-     * What it fixes is the split V7 could not make: V7 learned "teammate" from a cyan marker or a filled silhouette
-     * and misread the rest, and it misread a red *rim* as readily as a red body. V10's labels come from a stricter
-     * reading of the same two markers — a red or orange rim hugging the body is an enemy, cyan or no rim at all is a
-     * teammate — and it is trained at a larger capacity, so the enemy/teammate split holds up at the small on-screen
-     * sizes that V7 was weakest at. The V9 weights this was built from were the same idea at 768 px with a P2 head;
-     * V10 gets the accuracy without the fourth-scale cost, which is why the app still runs at 384.
+     * What it changes is how a teammate is recognised. V7 was trained on a capture where teammates were mostly shown
+     * with no outline at all, and it learned to separate them by appearance: it got teammate F1 from 0.124 to 0.950,
+     * but it gave up eight points of teammate recall on the older map set, and appearance does not transfer between
+     * teams or maps. V10 keys on the rim the game itself draws — **red or orange means an enemy, cyan or no rim means
+     * a teammate** — which is a property of the game rather than of one capture's art.
      *
-     * V7 and everything before it are retired rather than kept alongside: each misreads teammates more often, and a
-     * player who stayed on one would keep the error this build exists to remove. [retired] has the mechanism.
+     * The `.bin` is 9.62 MB against V7's 9.60 MB, so the two are the same size on disk and the load path is
+     * unchanged. Its weights were trained with INT8 quantisation-aware training; the file itself holds float32, so
+     * nothing in the inference path needs to change for it — see the note on `use_int8_inference` in
+     * `detector/ncnn_detector.cpp`.
+     *
+     * V7 and everything before it are retired rather than kept alongside: each separates enemies from teammates less
+     * reliably, and a player who stayed on one would keep the error this build exists to remove. [retired] has the
+     * mechanism.
      *
      * Its output is `(6, 3024)`: four box values and two class scores per anchor, which the app reads as
      * `kChannelsFirst` with two classes. `roles: ["body", "ignore"]` says class 0 is an enemy to outline and track and
@@ -80,20 +85,12 @@ object BundledModels {
      *
      * `inputSize: 384` skips the detector's probe over 256/320/384/416/512/640, and `inferInputSize(3024)` agrees:
      * `(384/8)² + (384/16)² + (384/32)² = 2304 + 576 + 144 = 3024`.
-     *
-     * It is INT8. Every convolution in the `.param` carries `int8_scale_term=2` and the weights in the `.bin` are one
-     * byte each (9,449,184 weights in 9,620,448 bytes), so ncnn runs its int8 kernels — `use_int8_inference` is on by
-     * default and this build does not turn it off. That is what makes a YOLO26s fit in the frame budget: measured on
-     * the graph, V7 is 0.96 GMAC and V10 is 3.72 GMAC at the same 384 px input, and at fp32 that would be four times
-     * the work for the same latency. On a phone whose CPU lacks the int8 dot-product kernels ncnn falls back to
-     * dequantizing to fp32, which is correct but slow; `docs/BundledModel.md` says what that looks like and how to
-     * tell it from the timing the app reports.
      */
     val all: List<BundledModel> = listOf(
         BundledModel(
             id = "robot-range-v10",
             title = "Robot Range V10",
-            description = "YOLO26s INT8. Enemies wear red or orange rims, teammates cyan or none. Class 0 is an enemy to track, class 1 a teammate to leave alone.",
+            description = "Tells enemies from teammates by the rim the game draws: red or orange means an enemy, cyan or no rim means a teammate. Class 0 is an enemy to track, class 1 a teammate to leave alone.",
             author = "PoA",
             version = 10,
             inputSize = 384,
@@ -113,9 +110,10 @@ object BundledModels {
      * Ids of models earlier builds carried. Their folders are deleted on the first start after the upgrade: a model
      * that is no longer shipped would otherwise sit in `files/models` for ever, listed and selectable.
      */
-    private val retired: List<String> =
-        listOf("robot-range-384", "robot-range-v2", "robot-range-v4", "robot-range-v5", "robot-range-v6",
-               "robot-range-v7")
+    private val retired: List<String> = listOf(
+        "robot-range-384", "robot-range-v2", "robot-range-v4", "robot-range-v5", "robot-range-v6",
+        "robot-range-v7",
+    )
 
     private const val PREFS_NAME = "aimbuddy_bundled"
     /** The version of each bundled model that is on disk, by id. */

@@ -18,7 +18,7 @@ The only new idea in the app is a fourth `ModelSource`, `BUNDLED`.
 
 ## The model
 
-`robot-range-v10`, a YOLO26**s** export for NCNN, INT8-quantized, two classes, 384 px square input.
+`robot-range-v6`, a YOLO26n export for NCNN, two classes, 384 px square input.
 
 | | |
 |---|---|
@@ -28,24 +28,6 @@ The only new idea in the app is a fourth `ModelSource`, `BUNDLED`.
 | `roles` | `["body", "ignore"]` — class 0 is an enemy to track, class 1 a teammate to leave alone |
 | `inputSize` | 384, so `probeOutput` does not try 256/320/416/512/640 first |
 | `endToEnd` | not set: the export keeps its anchors and the app runs NMS at IoU 0.5 |
-| Quantization | INT8: every convolution carries `int8_scale_term=2`, and 9,449,184 weights occupy 9,620,448 bytes |
-
-### What V10 changes over V7
-
-V7 learned "teammate" from a cyan marker or a filled silhouette and misread the rest. V10's labels come from a stricter
-reading of the same two markers — a red or orange rim hugging the body is an enemy, cyan or no rim at all is a
-teammate — and it is trained at a larger capacity, so the split holds at the small on-screen sizes V7 was weakest at.
-
-It is a **YOLO26s**, four times the graph of the V7-era YOLO26n: measured on the `.param`, 3.72 GMAC against 0.96 GMAC
-at the same 384 px input. That is affordable only because the weights are INT8. `use_int8_inference` is on by default
-in the ncnn this build links and nothing in the app turns it off, so the int8 kernels run; a CPU without the int8
-dot-product extension makes ncnn dequantize to fp32 first, which is still correct and about the speed the old model
-was. The app reports the inference time it measures, so the difference is visible on the Info tab rather than guessed
-at.
-
-The V9 weights this was built from ran at 768 px with a P2 head — a fourth detection scale at stride 64, 12240 anchors
-instead of 12096. `inferInputSize` now understands that fourth scale, so such a model is recognised if it is ever
-loaded, but V10 does not need it and stays at 384.
 
 It was trained on square ROI crops taken the way `computeRoi` takes them, so there is no letterboxing at either end.
 That matters: an earlier export trained on letterboxed full frames lost a third of its recall when the app fed it a
@@ -54,40 +36,61 @@ square crop. See `training/` for the crop script.
 Preprocessing matches the app exactly — `from_pixels_resize(..., PIXEL_RGBA2RGB)` then
 `substract_mean_normalize({0,0,0}, {1/255, 1/255, 1/255})` — so the weights are used the way they were trained.
 
+### What V6 changes over V5
+
+V5 only learned a teammate when the game drew a **filled silhouette**. In real matches the marker is often a faint
+green outline with the character visible through it, and V5 scored those as enemies — the one error this app is
+punished hardest for, because a box is only suppressed when the model says "teammate".
+
+V6 learns both forms. Its teammate labels come from two detectors merged: a colour scan of the whole frame, which
+finds solid silhouettes, and a classifier applied inside each person box, which finds the outlines the scan misses
+because they are too sparse to pass an area threshold. That classifier only accepts cyan that forms a connected
+component spanning the body vertically, is flat-coloured (the game's marker is one colour; gloves and weapon skins
+have shading), and is not in the weapon-hand corner.
+
+The `.param` is byte for byte the same as V5's, so the graph and the decoding are unchanged: only the weights moved.
+
 ### Measured
 
-The V6-era table (10,682 images, the app's own square-crop preprocessing, NMS at IoU 0.5) is gone from this page with
-the model it described. **No validation numbers for V10 are recorded in this repository** — the weights arrived with a
-one-line model card and no per-class precision/recall, so this page does not claim any. What can be checked from the
-files is above: the graph, the anchor count, the output shape, the quantization, and the compute.
+Same 10,682-image validation set, the app's own preprocessing (square ROI crop, direct resize, no letterbox), NMS at
+IoU 0.5:
 
-The threshold the app ships with is still **0.35** (`Settings::confidence`). That figure was chosen for V6, whose two
-classes sat near their best F1 there. V10 was not tuned against it, so treat it as a starting point rather than a
-number the model card endorses: a player who sees stray boxes should raise it, and one who sees enemies go unboxed
-should lower it. The setting is in `docs/SettingsGuide.md`.
+| conf | model | class | P | R | F1 | teammate→enemy |
+|---|---|---|---|---|---|---|
+| 0.25 | V5 | enemy | 0.774 | 0.753 | 0.763 | — |
+| 0.25 | V5 | teammate | 0.605 | 0.743 | 0.667 | 0 |
+| 0.25 | V6 | enemy | 0.758 | 0.821 | 0.788 | — |
+| 0.25 | V6 | teammate | 0.720 | 0.852 | 0.780 | 1 |
+| 0.35 | V6 | enemy | 0.785 | 0.786 | 0.786 | — |
+| 0.35 | V6 | teammate | 0.758 | 0.837 | 0.795 | 1 |
+| 0.45 | V6 | enemy | 0.815 | 0.749 | 0.781 | — |
+| 0.45 | V6 | teammate | 0.798 | 0.822 | 0.810 | 0 |
+
+Platform validation over 200 epochs: mAP50 0.811, mAP50-95 0.579, P 0.768, R 0.817.
+
+The threshold the model card asks for is **0.35**, which is why `Settings::confidence` defaults to it: both classes sit
+near their best F1 there with exactly one teammate misread as an enemy. 0.45 removes that last error at the cost of
+about seven points of enemy recall; 0.25 buys about three points of enemy recall and doubles the stray boxes.
 
 ### Where it is weak
 
-Unknown for V10, and the honest answer is that it has not been measured here. What the model card says is that it
-splits enemy from teammate better than V9 at similar speed; what the graph says is that it costs four times the V7-era
-compute, which INT8 buys back. Neither of those is a recall figure.
-
-Two things are known from how it is built, and both are properties of the training data rather than of this code: a
-teammate the game draws no marker on at all is still labelled from body appearance alone, and a target thirty pixels
-tall is still near the limit of what a 384 px input resolves — the P2 head that V9 had, and that V10 does not, is what
-that scale buys.
+Teammate recall is 0.837 at 0.35, so roughly one teammate crop in six produces no box. The misses sit at a smaller
+on-screen size than the training average: very distant teammates are the remaining gap, and more footage of them
+would be the fix. Teammates behind cover with no marker at all are invisible to this model by design, and enemy
+precision at low confidence drops because distant targets produce weak boxes — that is the trade the threshold
+controls.
 
 ## Where the files are
 
 ```
-app/src/main/assets/models/robot-range-v10/
-├── model.param   (23,609 bytes)
-├── model.bin     (9,620,448 bytes)
-└── model.json    (288 bytes)
+app/src/main/assets/models/robot-range-v6/
+├── model.param   (26,393 bytes)
+├── model.bin     (9,596,608 bytes)
+└── model.json    (256 bytes)
 ```
 
-V7 and everything before it are no longer carried. Each is on `BundledModels.retired`, so an upgrade deletes its
-folder and catalog entry on the first start rather than leaving a model that misreads teammates selectable.
+V5 and V4 are no longer carried. Both are on `BundledModels.retired`, so an upgrade deletes their folders and catalog
+entries on the first start rather than leaving a model that misreads teammates selectable.
 
 The three files are the store's own layout, unchanged. `BundledModel.kt` records each one's size and SHA-256, and
 `BundledModels.release()` refuses a copy whose bytes do not match, so an APK whose assets drifted from the description

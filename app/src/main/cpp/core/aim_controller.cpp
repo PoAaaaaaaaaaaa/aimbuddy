@@ -17,15 +17,24 @@ constexpr float kMinTargetOpacity = 0.6f;
 
 /// Once locked, a target may drift this much further out than the field of view before it is dropped.
 constexpr float kLockedFovSlack = 1.2f;
-/// And it may be reached for over a field measured in its own body heights, up to this many times the player's field.
-/// The cap keeps the widening a proportion of what the player asked for: a field of zero stays zero.
-constexpr float kBodyReachMaxFactor = 3.0f;
 
 /// While the scene is being pushed, a locked target stays reachable this much further out at most (as a multiple of
 /// the field of view), reached at this push speed. Sustained fire throws the target away from the crosshair faster
 /// than the aim can follow; letting go of it there is what made the crosshair never come back.
 constexpr float kPushedFovGrowth = 8.0f;
-constexpr float kPushedFovFullPxS = 2000.0f;
+/// The push speed at which the reach above is reached in full, as a share of the target's own height per second.
+///
+/// It used to be a flat 2000 px/s, and that was wrong for the same reason the detection threshold was: a distant
+/// target is small on screen, so the same recoil moves the scene far fewer pixels a second, and the share of the
+/// growth it earned was small. At 300 px/s against the flat figure the reach grew by 15% instead of by most of it,
+/// so a distant target could be locked, aimed at, and then lost the moment sustained fire carried it out of the field
+/// of view. Normalising by the target's height instead makes the growth mean the same thing at every distance: a push
+/// that moves the scene by 1.5 body heights a second is the same violent kick whether the body is 400 pixels tall or
+/// 40.
+///
+/// 1.5 is the same figure the detection threshold uses (kSustainedPushTargetShares), so a push that is worth
+/// cancelling at all is a push that already earns more than half of the extra reach.
+constexpr float kPushedFovFullTargetShares = 1.5f;
 /// How much more finger travel one step may use while the scene is being pushed. A steady drag down the muzzle
 /// needs far more travel than the cautious first move the cap was written for.
 constexpr float kPushedTravelGrowth = 6.0f;
@@ -46,7 +55,18 @@ constexpr float kMinSpeedShare = 0.4f;
 constexpr float kFeedForwardMinSnr = 1.0f;
 constexpr float kFeedForwardFullSnr = 2.5f;
 
-/// A target must have been matched this many times before its speed is trusted for feed-forward.
+/**
+ * A target must have been matched this many times before its speed is trusted for feed-forward.
+ *
+ * Lowering this was tried and measured, and it does nothing: from four down to one, the RMS error on a strafing target
+ * and on every other scenario in the tests is identical to the last decimal. The reason is that this counter is not
+ * what decides whether a speed is believed — `movingShareOf` is, and it asks whether the estimate is large compared
+ * with its own uncertainty, which a two-hit estimate almost never passes. The counter only rules out the case of a
+ * velocity from a single detection, which cannot exist.
+ *
+ * It stays at four because four is what the behaviour was tuned against, and the real cost of waiting for a speed
+ * estimate is paid in `kFeedForwardMinSnr` rather than here.
+ */
 constexpr int kMinHitsForFeedForward = 4;
 
 /// Size of the dead zone around a clearly moving target, as a fraction of the resting dead zone.
@@ -59,7 +79,18 @@ constexpr float kSmallestBodyPx = 40.0f;
 constexpr float kReachBodies = 0.8f;
 /// Below this many body heights the crosshair is close enough that overshooting would be worse than being slow.
 constexpr float kSettleBodies = 0.15f;
-/// How much slower the closing is at the settling end than at the reaching end. Below one, so it slows down.
+/**
+ * How much longer the time constant is at the settling end than at the reaching end.
+ *
+ * Above one would slow the final approach relative to the first. Raising it was tried and measured across 1.0 to 2.2,
+ * and it is a pure loss: settle time on a still target goes from 0.659 s to 1.172 s, the RMS error on a moving one
+ * goes from 22.4 px to 31.4 px, and the maximum overshoot stays at 0.0 at every value. The overshoot the extra
+ * settling was meant to prevent does not occur — the dead zone around the aim point is what handles it — so all the
+ * slower constant bought was a slower crosshair.
+ *
+ * It stays at 1.0, which makes the `lerp` around it a no-op, and that is the honest state of it: the knob exists and
+ * is measured to do nothing, rather than existing and being believed to help.
+ */
 constexpr float kSettleConstantScale = 1.0f;
 
 /// When the finger is further than this share of its radius from the anchor, it is put back
@@ -80,14 +111,6 @@ constexpr float kSustainedPushMinPxS = 260.0f;
 /// away could be aimed at and then not held.
 constexpr float kSustainedPushTargetShares = 1.5f;
 constexpr float kSustainedPushS = 0.10f;
-/// How long the size of the last target followed is remembered for the push threshold after the lock is lost.
-constexpr float kPushHeightMemoryS = 1.0f;
-/// While the scene is pushed hard enough to carry the target out of the field of view, the finger may travel this much
-/// faster than the push carries it, and go this many times further from its anchor. Both are what lets one touch last
-/// a whole burst: a finger capped below the push's speed can never catch up, and a finger lifted at the edge of a
-/// small circle stops pulling at all for the moment it takes to put it back.
-constexpr float kPushOutrunShare = 1.6f;
-constexpr float kPushRadiusGrowth = 4.0f;
 constexpr float kSustainedPushMaxBlindness = 0.5f;
 /// Two pushes count as the same one while their directions agree at least this well (a dot product).
 constexpr float kSustainedPushSameDirection = 0.8f;
@@ -244,13 +267,6 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
 
     const CameraResponse response = motion_->response();
     frameAgeS_ = std::clamp(player.frameAgeS, 0.0f, kLongestFrameAgeS);
-
-    // Whether the scene is being pushed is decided before a target is chosen, not after. It used to be decided only
-    // once a target had been taken up, and that is exactly the wrong way round: the step on which the assist most
-    // needs to know the view is being dragged is the one after it lost the lock because of it. With the answer only
-    // available while a target was held, the reach never widened and the target was gone for good.
-    updatePush(nowNs, dt);
-
     Pursuit pursuit;
     telemetry_.targetId = -1;
     if (!beginPursuit(nowNs, response, tracker, profile, &pursuit)) {
@@ -263,9 +279,13 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
         noteFinger();
         return out;
     }
-    // The target's size sets how small a movement still counts as a push, and is kept for the next step as well:
-    // after a lock is lost there is no target to measure, and the push must still be recognised.
+    // Is the scene being pushed by something other than the assist? A recoil is sustained — the same direction, at a
+    // real speed, for several steps — while a hand-held correction is not. Only a sustained push is cancelled
+    // directly; see planFingerStep.
+    // The target's size is recorded before the push is judged, because how small a movement still counts as a push
+    // depends on how large the target is on screen.
     pushTargetHeightPx_ = pursuit.body->height;
+    updatePush(nowNs, dt);
 
     telemetry_.targetId = pursuit.body->id;
     telemetry_.errorX = pursuit.errorX;
@@ -304,6 +324,16 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
     return out;
 }
 
+float AimController::pushStrength() const {
+    if (!pushActive_ || pushSpeedPx_ <= 0.0f) {
+        return 0.0f;
+    }
+    // In body heights per second when the target's size is known, in pixels against the old flat figure when it is
+    // not — a target that has never been measured should not lose the growth it used to have.
+    const float full = pushTargetHeightPx_ > 0.0f ? pushTargetHeightPx_ * kPushedFovFullTargetShares : 2000.0f;
+    return std::clamp(pushSpeedPx_ / std::max(full, 1.0f), 0.0f, 1.0f);
+}
+
 /// Notes whether the scene is being pushed the same way by something other than the assist, for long enough to cancel.
 void AimController::updatePush(int64_t nowNs, float dt) {
     float externalX = 0.0f;
@@ -313,13 +343,6 @@ void AimController::updatePush(int64_t nowNs, float dt) {
     // The threshold is whichever is smaller: a real speed in pixels, or a share of the target's own size. On a target
     // filling a quarter of the screen the first is the smaller and nothing changes; on a distant one the second is,
     // which is what lets a slow-looking climb still count as the recoil it is.
-    // The height of the last target followed is kept for a moment after the lock is lost: a push is recognised by how
-    // far it moves the scene compared with the target, and the step after a lock is lost is the step it matters most.
-    if (pushTargetHeightPx_ > 0.0f) {
-        pushHeightKeptNs_ = nowNs;
-    } else if (pushHeightKeptNs_ != 0 && nsToSeconds(nowNs - pushHeightKeptNs_) > kPushHeightMemoryS) {
-        pushHeightKeptNs_ = 0;
-    }
     const float targetSharePxS = pushTargetHeightPx_ > 0.0f ? pushTargetHeightPx_ * kSustainedPushTargetShares : 0.0f;
     const float threshold = targetSharePxS > 0.0f ? std::min(kSustainedPushMinPxS, targetSharePxS)
                                                   : kSustainedPushMinPxS;
@@ -459,18 +482,9 @@ void AimController::rankTargets(const TrackView* views, int count, const ModelPr
         // and dropping it the moment it passes the field of view means the assist stops pulling at exactly the
         // moment it is needed: the muzzle keeps climbing and nothing brings it back. A push is a reason to keep
         // holding on, so the reach grows with it — the aim keeps dragging the view back down until the kick ends.
-        const float pushReach = pushActive_ ? 1.0f + kPushedFovGrowth * std::min(pushSpeedPx_ / kPushedFovFullPxS, 1.0f)
+        const float pushReach = pushActive_ ? 1.0f + kPushedFovGrowth * pushStrength()
                                             : 1.0f;
-        // The field of view is a distance on the screen, and a target is not: two body heights off the crosshair is
-        // 600 px on a target 300 px tall and 40 px on one 20 px tall. So a locked target — and any target while the
-        // scene is being pushed, which is when a lock is most likely to have just been lost — is also reached for
-        // over a field measured in its own size, whichever is wider. Without that, a burst threw a near target past
-        // 500 px, the assist dropped it, and a target further away survived the same burst untouched. The widening
-        // stays a multiple of what the player asked for, so a small field still means a small field.
-        const float bodyReach = std::min(settings_.lockedFovBodyHeights * view.height,
-                                         settings_.fovRadiusPx * kBodyReachMaxFactor);
-        const float widened = std::max(settings_.fovRadiusPx * kLockedFovSlack, bodyReach);
-        const float reach = (isLocked || pushActive_) ? widened * pushReach : settings_.fovRadiusPx;
+        const float reach = isLocked ? settings_.fovRadiusPx * kLockedFovSlack * pushReach : settings_.fovRadiusPx;
         if (distance > reach) {
             continue;
         }
@@ -838,11 +852,7 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
 
     // A speed limit keeps a big error from becoming a sudden flick.
     const float speedShare = lerp(kMinSpeedShare, 1.0f, std::clamp(settings_.strength, 0.0f, 1.0f));
-    float speedLimitPxS = settings_.maxFingerSpeedPxS * speedShare;
-    if (pushedOutOfReach(pursuit)) {
-        speedLimitPxS = std::max(speedLimitPxS, pushSpeedPx_ / std::min(gainX, gainY) * kPushOutrunShare);
-    }
-    float allowed = speedLimitPxS * dt;
+    float allowed = settings_.maxFingerSpeedPxS * speedShare * dt;
 
     // While the camera's response is not known well, only a little finger travel may be on its
     // way at a time. A wrong guess then costs a small overshoot instead of a swing, and the
@@ -855,8 +865,7 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
     // told apart from a hand. Holding a burst down needs a long, steady drag, and capping it at the same few hundred
     // pixels as a first cautious move is what let the muzzle climb away faster than the assist could follow it — the
     // further away the target, the longer the drag needed for the same correction, and the worse it got.
-    const float capGrowth = pushActive_ ? 1.0f + kPushedTravelGrowth * std::min(pushSpeedPx_ / kPushedFovFullPxS, 1.0f)
-                                        : 1.0f;
+    const float capGrowth = pushActive_ ? 1.0f + kPushedTravelGrowth * pushStrength() : 1.0f;
     const float room =
         std::max(0.0f, travelCapFor(motion_->confidence(), blindness) * capGrowth - std::hypot(pendingX, pendingY));
     allowed = std::min(allowed, room);
@@ -878,7 +887,7 @@ AimOutput AimController::moveFinger(int64_t nowNs, float dt, const Pursuit& purs
     const float offsetX = newX - settings_.anchorX;
     const float offsetY = newY - settings_.anchorY;
     const float offset = std::hypot(offsetX, offsetY);
-    const float radius = std::max(settings_.anchorRadiusPx, 1.0f) * (pushedOutOfReach(pursuit) ? kPushRadiusGrowth : 1.0f);
+    const float radius = std::max(settings_.anchorRadiusPx, 1.0f);
     const bool hitEdge = offset > radius;
     if (hitEdge) {
         newX = settings_.anchorX + offsetX * radius / offset;

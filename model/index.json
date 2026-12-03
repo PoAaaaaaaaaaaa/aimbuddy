@@ -22,28 +22,6 @@
         "size": 254,
         "sha256": "431fc039ddad148f9042284de64cd7198b27054918e1074ce60467571551b0ed"
       }
-    },
-    {
-      "id": "robot-range-v10",
-      "title": "Robot Range V10 INT8",
-      "description": "YOLO26s INT8: better enemy/teammate split than V9 at similar speed. Enemies wear red or orange rims, teammates cyan or none. Class 0 enemy, class 1 teammate.",
-      "author": "PoA",
-      "version": 10,
-      "param": {
-        "path": "robot-range-v10/model.param",
-        "size": 23609,
-        "sha256": "4156d53a8be2e5756714f08f16af3e06bd50ef31183123361270b33f963e94ad"
-      },
-      "bin": {
-        "path": "robot-range-v10/model.bin",
-        "size": 9620448,
-        "sha256": "673aae95f6a1e685874253010acc35b0cd0bb4782b40b664465b9b8581cf1591"
-      },
-      "profile": {
-        "path": "robot-range-v10/model.json",
-        "size": 288,
-        "sha256": "6483b994d391e31ac9cf267576ea8a29fde59d4f603f520a2ea1492c782b0973"
-      }
     }
   ]
 }
