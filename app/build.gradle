@@ -347,8 +347,9 @@ tasks.register("ensureNdkLibomp") {
     // a quarter of a megabyte, so a size comparison has no ambiguity.
     def vendored = file("src/main/jniLibs/arm64-v8a/libomp.so")
     doLast {
-        def apks = apkDir.get().asFile.listFiles({ f -> f.name.endsWith(".apk") } as FileFilter)
-        if (apks == null || apks.isEmpty()) {
+        def apkFiles = apkDir.get().asFile.listFiles({ f -> f.name.endsWith(".apk") } as FileFilter) as List
+        def apks = apkFiles ?: []
+        if (apks.isEmpty()) {
             logger.lifecycle("ensureNdkLibomp: no debug APK, nothing to check")
             return
         }
