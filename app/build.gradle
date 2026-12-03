@@ -249,9 +249,9 @@ android {
             // packaged copy has to be the one libncnn.a was compiled against. Packaging LiteRT's is what made every
             // int8 convolution call into a mismatched runtime and fault — the SIGSEGV in `load_model` on the device.
             //
-            // The native build links the NDK's libomp.a statically when it can (see CMakeLists.txt), and then nothing
-            // is packaged at all. When it cannot, the NDK's shared copy is the one that must win here, and
-            // `verifyNoLiteRtLibomp` below fails the build if LiteRT's did instead.
+            // The NDK's own is vendored at src/main/jniLibs/arm64-v8a/libomp.so, which takes precedence over the copy
+            // LiteRT contributes through the jniLibs source directory. `ensureNdkLibomp` below checks the size in the
+            // built APK, so a future dependency change cannot quietly put LiteRT's back.
             pickFirsts += ['**/libomp.so']
         }
         resources {
@@ -340,32 +340,36 @@ dependencies {
 // The check is a size comparison: the two builds differ by a quarter of a megabyte, so there is no ambiguity. When the
 // native build linked libomp statically there is no file at all and the check passes trivially.
 // =============================================================================
-tasks.register("verifyNoLiteRtLibomp") {
-    description = "Fails if the APK carries LiteRT's libomp.so instead of the NDK's"
+tasks.register("ensureNdkLibomp") {
+    description = "Checks the packaged libomp.so is the NDK's, not LiteRT's"
     def apkDir = layout.buildDirectory.dir("outputs/apk/debug")
+    // The NDK's build, vendored at src/main/jniLibs/arm64-v8a/libomp.so. LiteRT's is 975,976 bytes; the two differ by
+    // a quarter of a megabyte, so a size comparison has no ambiguity.
+    def vendored = file("src/main/jniLibs/arm64-v8a/libomp.so")
     doLast {
         def apks = apkDir.get().asFile.listFiles({ f -> f.name.endsWith(".apk") } as FileFilter)
         if (apks == null || apks.isEmpty()) {
-            logger.lifecycle("verifyNoLiteRtLibomp: no debug APK yet, nothing to check")
+            logger.lifecycle("ensureNdkLibomp: no debug APK, nothing to check")
             return
         }
         def apk = apks.max { it.lastModified() }
-        def entries = new java.util.zip.ZipFile(apk).withCloseable { zip ->
+        def packaged = new java.util.zip.ZipFile(apk).withCloseable { zip ->
             zip.entries().findAll { it.name.endsWith("libomp.so") }.collect { it.name to it.size }
         }
-        if (entries.isEmpty()) {
-            logger.lifecycle("verifyNoLiteRtLibomp: no libomp.so packaged (linked statically) — ok")
-            return
+        if (packaged.isEmpty()) {
+            throw new GradleException(
+                "No libomp.so in ${apk.name}. ncnn's int8 kernels need the OpenMP runtime; it should have come from " +
+                "${vendored}. Check the jniLibs source directories in this file.")
         }
-        entries.each { name, size ->
-            // The NDK r26 archive is 1,205,616 bytes; LiteRT's is 975,976. Anything under a megabyte is LiteRT's.
-            if (size < 1000000) {
+        def want = vendored.length()
+        packaged.each { name, size ->
+            if (size != want) {
                 throw new GradleException(
-                    "${name} in ${apk.name} is ${size} bytes, which is LiteRT's build, not the NDK's. " +
-                    "ncnn's int8 kernels were compiled against the NDK's and will fault at load. " +
-                    "See the OpenMP block in CMakeLists.txt.")
+                    "${name} in ${apk.name} is ${size} bytes; the NDK's is ${want}. That is LiteRT's build, which " +
+                    "ncnn's int8 kernels were not compiled against — it faults at load on the first convolution. " +
+                    "The NDK's copy is vendored at ${vendored} and must win the jniLibs merge.")
             }
-            logger.lifecycle("verifyNoLiteRtLibomp: ${name} is ${size} bytes — the NDK's, ok")
+            logger.lifecycle("ensureNdkLibomp: ${name} is ${size} bytes — the NDK's, ok")
         }
     }
 }

@@ -266,23 +266,14 @@ endif()
 # rather than by assuming a layout, because the clang directory name is the NDK's business and changed between
 # releases.
 # =============================================================================
+# OpenMP. The runtime that ends up in the APK must be the one this archive was compiled against — ncnn's int8 kernels
+# are `__kmpc_*` call sites resolved at load time, and LiteRT ships a different build of the same library. See the
+# packaging block in app/build.gradle and the copy vendored into src/main/jniLibs/arm64-v8a/libomp.so, which is the
+# NDK's own and wins the merge.
 find_package(OpenMP)
 if(OpenMP_CXX_FOUND)
-    file(GLOB _omp_archives
-         "${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux/${ANDROID_ABI}/libomp.a")
-    message(STATUS "Looking for a static libomp under ${CMAKE_ANDROID_NDK} for ${ANDROID_ABI}: [${_omp_archives}]")
-    if(_omp_archives)
-        list(GET _omp_archives 0 _omp_static)
-        message(STATUS "Linking OpenMP statically from ${_omp_static}")
-        target_link_libraries(esp_native "${_omp_static}")
-        target_link_libraries(esp_native dl m)
-    else()
-        # No archive. Link the shared one *and* make sure the NDK's copy is what gets packaged — the build then has
-        # a libomp.so in it, and the check below fails loudly if that is not the NDK's.
-        message(WARNING "No static libomp.a in this NDK; linking the shared runtime. The packaged libomp.so must be "
-                        "the NDK's own, not LiteRT's.")
-        target_link_libraries(esp_native OpenMP::OpenMP_CXX)
-    endif()
+    target_link_libraries(esp_native OpenMP::OpenMP_CXX)
+    message(STATUS "OpenMP: ${OpenMP_CXX_FLAGS}")
 else()
     message(WARNING "OpenMP not found: NCNN will run its convolutions on one thread, several times slower.")
 endif()
