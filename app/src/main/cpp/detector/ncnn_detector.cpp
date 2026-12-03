@@ -3,6 +3,8 @@
 #include <ncnn/gpu.h>
 
 #include <atomic>
+#include <csetjmp>
+#include <csignal>
 #include <chrono>
 #include <iterator>
 #include <vector>
@@ -157,12 +159,63 @@ const float* tensorData(const ncnn::Mat& tensor) {
 
 }  // namespace
 
+/**
+ * Runs a piece of work with a handler installed for the two signals a bad model can raise.
+ *
+ * ncnn faults rather than returning an error when a `.bin` does not match its `.param` — on this project that is
+ * `SIGSEGV` inside `load_model`, which without a handler kills the process and shows the player a crash with no
+ * explanation. The signals are process-wide, so this is only safe because loading happens on one thread and never
+ * concurrently with inference; the handler restores the previous one as it returns.
+ *
+ * `SIGBUS` is included because a truncated file read through a mapped buffer raises that instead on some kernels.
+ */
+bool NcnnDetector::loadGuarded(ncnn::Net& net, const char* paramPath, const char* binPath) const {
+    static thread_local sigjmp_buf jump;
+    static thread_local volatile sig_atomic_t faulted = 0;
+    static thread_local const char* faultName = "";
+
+    struct sigaction previousSegv {};
+    struct sigaction previousBus {};
+    struct sigaction catcher {};
+    catcher.sa_sigaction = [](int sig, siginfo_t*, void*) {
+        faulted = 1;
+        faultName = sig == SIGSEGV ? "SIGSEGV" : "SIGBUS";
+        siglongjmp(jump, 1);
+    };
+    sigemptyset(&catcher.sa_mask);
+    catcher.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGSEGV, &catcher, &previousSegv);
+    sigaction(SIGBUS, &catcher, &previousBus);
+
+    bool ok = false;
+    faulted = 0;
+    if (sigsetjmp(jump, 1) == 0) {
+        ok = net.load_param(paramPath) == 0 && net.load_model(binPath) == 0;
+    } else {
+        ok = false;
+    }
+
+    sigaction(SIGSEGV, &previousSegv, nullptr);
+    sigaction(SIGBUS, &previousBus, nullptr);
+
+    if (faulted) {
+        // Logged loudly: this is the difference between "the model files are wrong" and "the files are fine and the
+        // loader is broken", and the two need different fixes.
+        LOGE("The model faulted with %s while loading. The .param and .bin do not agree, or this build of ncnn cannot "
+             "read this quantisation. param=%s bin=%s",
+             faultName, paramPath, binPath);
+        net.clear();
+        return false;
+    }
+    return ok;
+}
+
 bool NcnnDetector::loadNet(ncnn::Net& net, const char* paramPath, const char* binPath) const {
     if (paramPath == nullptr || binPath == nullptr || paramPath[0] == '\0' || binPath[0] == '\0') {
         LOGE("There are no model files to read");
         return false;
     }
-    if (net.load_param(paramPath) != 0 || net.load_model(binPath) != 0) {
+    if (!loadGuarded(net, paramPath, binPath)) {
         LOGE("Could not read the model files %s and %s", paramPath, binPath);
         net.clear();
         return false;
@@ -208,6 +261,26 @@ bool NcnnDetector::load(const ModelFiles& files, const ModelProfile& profile) {
     // Before the net reads anything: whether these weights are bytes or floats decides how they are read, and getting
     // it wrong produces a network that runs, returns the right shape, and is wrong.
     int8Quantised_ = useInt8IfTheModelWantsIt(cpuNet_.opt, paramPath_.c_str());
+    // Logged before the load so a crash inside ncnn still leaves a record of what was being loaded and how. A
+    // SIGSEGV gives no chance to log afterwards, and the previous rounds of this bug were made much harder by the
+    // absence of exactly these lines.
+    {
+        std::FILE* pf = std::fopen(binPath_.c_str(), "rb");
+        long long binBytes = 0;
+        unsigned char head[4] = {0, 0, 0, 0};
+        if (pf != nullptr) {
+            std::fseek(pf, 0, SEEK_END);
+            binBytes = std::ftell(pf);
+            std::fseek(pf, 0, SEEK_SET);
+            if (std::fread(head, 1, 4, pf) != 4) {
+                head[0] = head[1] = head[2] = head[3] = 0;
+            }
+            std::fclose(pf);
+        }
+        LOGI("Loading %s (%lld bytes, first four %02x %02x %02x %02x), int8=%d, threads=%d",
+             binPath_.c_str(), binBytes, head[0], head[1], head[2], head[3], int8Quantised_,
+             cpuNet_.opt.num_threads);
+    }
     cpuNet_.opt.use_vulkan_compute = false;
     cpuNet_.opt.num_threads = fastCoreThreadCount();
     if (!loadNet(cpuNet_, paramPath_.c_str(), binPath_.c_str()) || cpuNet_.input_indexes().empty() ||

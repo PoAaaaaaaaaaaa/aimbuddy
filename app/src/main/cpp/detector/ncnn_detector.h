@@ -38,6 +38,9 @@ private:
     void unload();
     /// Switches to an already loaded backend. Returns false if that backend is not available.
     bool useBackend(Backend backend);
+    /// Loads with SIGSEGV/SIGBUS caught, so a bad model is a failed load rather than a crash.
+    bool loadGuarded(ncnn::Net& net, const char* paramPath, const char* binPath) const;
+
     bool loadNet(ncnn::Net& net, const char* paramPath, const char* binPath) const;
     bool runOnce(ncnn::Net& net, const ncnn::Mat& input, ncnn::Mat& output) const;
     bool probeOutput(ncnn::Net& net, const ModelProfile& declared);
