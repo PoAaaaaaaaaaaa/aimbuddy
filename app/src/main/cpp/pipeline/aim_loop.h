@@ -50,6 +50,18 @@ public:
     /// Told now and then what the camera's answer to the finger turned out to be, so it can be kept for next time.
     using LearnedSink = std::function<void(const CameraResponse& response, float confidence)>;
 
+    /**
+     * Told when the target being followed changes, with its track id or -1 for none.
+     *
+     * The pipeline uses this to know what its picture tracker should watch between detections. It is a callback rather
+     * than a direct call so that this loop keeps knowing nothing about the pipeline: it decides what to follow, and
+     * whoever is interested is told.
+     */
+    using LockSink = std::function<void(int trackId)>;
+
+    /// Sets where lock changes are reported. Call before start(); it is read from the loop's thread.
+    void setLockSink(LockSink sink) { lockSink_ = std::move(sink); }
+
     /// What the loop is doing, for the app to show.
     struct Stats {
         bool helperConnected = false;
@@ -126,6 +138,8 @@ private:
     CameraMotion* motion_;
     ConfigSource source_;
     LearnedSink learnedSink_;
+    LockSink lockSink_;
+    int reportedLock_ = -1;   ///< The last id handed to [lockSink_], so it is told once per change.
 
     AimController controller_;
     LookWatch lookWatch_;        ///< Tells from the helper's reports whether the player is steering the camera.

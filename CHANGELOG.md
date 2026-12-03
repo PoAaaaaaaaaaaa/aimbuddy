@@ -50,6 +50,67 @@ rounds of work went into the capture without knowing.
 
 ## Unreleased
 
+### Changed — V10 ships with both classes as bodies, and a new `model.json`
+
+The V10 package was reissued with a different profile: `roles: ["body", "body"]` rather than `["body", "ignore"]`, and
+`model.json` grew from 288 to 341 bytes. Its `.param` and `.bin` are byte for byte the same as before, so the int8
+problem below is unchanged.
+
+The role change matters on its own. `ignore` makes the decoder drop a box with `coveredByIgnored` — right for a model
+whose second class means "this is the player's own character", wrong for this one, where class 1 is a teammate the
+tracker should keep. A teammate is now a body; which of the two is aimed at is the rim colour's business, not the
+class index.
+
+### Fixed — the lead was being cut off at 150 ms, which is one dropped frame
+
+The tracker refuses to project a position more than `maxExtrapolateNs` ahead, as a guard against a stale track being
+carried across the screen on a guess. At 150 ms that guard was binding in normal play: the projection the aim needs is
+the frame's own age plus the camera's delay, and at 16 detections a second a 125 ms old frame plus a 50 ms camera is
+175 ms. So 25 ms of lead was silently thrown away — 22 px at 900 px/s — and two dropped frames lost 87 ms, or 78 px,
+which is a whole distant body.
+
+180 ms covers one dropped frame with the camera's delay on top. It is not more than that: 200 ms and 260 ms were both
+measured and both break `the_camera_is_calibrated_while_the_player_turns_it_by_hand`, because a longer projection
+carries more of the tracker's speed uncertainty into the fit that measures the camera's gain. 180 ms is the largest
+value that passes every test.
+
+### Added — a short tracker that watches the locked target between detections
+
+The filter only learns from detections, so between two of them it carries a target forward at the speed it last
+measured. A target that reverses, stops, or breaks into a sprint does something else. Measured against a simulation,
+over one 62 ms interval at 16 detections a second:
+
+| case | constant-velocity error | with the short tracker |
+|---|---|---|
+| steady 900 px/s | 0 px | ~1 px |
+| reverses 900 → −900 | 56 px | ~1 px |
+| accelerates 300 → 1500 | 38 px | ~1 px |
+| stops 900 → 0 | 28 px | ~1 px |
+| sprints 600 → 1200 | 19 px | ~1 px |
+
+`ShortTracker` keeps the locked target's box as a small grey template at quarter resolution and searches for it in a
+window around where the filter says it should be. Three things keep it cheap enough to run beside the detector: the
+quarter scale (a correction of a few pixels is what is wanted, and a quarter-scale search resolves finer than the box
+noise it corrects), a fixed template size (a 300 px body and a 40 px body cost the same), and a search window of a
+tenth of the box each way.
+
+It steps the search one full-resolution pixel at a time and downsamples only the template. Stepping by the template's
+own stride was the first attempt and was wrong: at a 40 px box the stride is 4 px, so a 6 px move was reported as 12 px
+and the tracker moved the box twice as far as the target did.
+
+The correction reaches the filter through `Tracker::nudgeFromPicture`, as a position update with a variance of 400
+square pixels — a standard deviation of 20 px, a whole distant body. It is a hint that bends the box a little, never an
+observation that can outvote a detection. The aim loop reports the lock through a callback, so it still knows nothing
+about the pipeline.
+
+A patch that matches everywhere about equally is refused: when every candidate scores the same, there is no evidence
+for any position, and reporting a confident zero correction on no evidence is the worst available answer.
+
+### Unchanged — V10's weights are still int8 read as float32
+
+Reissuing the model did not change its `.bin`. Int8 inference is still off because enabling it crashes this build of
+ncnn during `loadModelFiles`, and the model therefore still does not detect correctly. That is the open item.
+
 ### Fixed — the app no longer crashes on start, and int8 is off until its fault is understood
 
 Turning on `use_int8_inference` for V10 made the app die before it could show a frame. The device log is explicit:

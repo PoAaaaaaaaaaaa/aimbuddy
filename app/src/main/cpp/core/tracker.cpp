@@ -18,6 +18,17 @@ constexpr float kMaxStepSeconds = 0.25f;
 /// A box cut off by the edge of the scanned region has an unreliable position and size on that axis.
 constexpr float kClippedVarianceScale = 16.0f;
 
+/**
+ * How uncertain a position measured from the picture between detections is, in square screen pixels.
+ *
+ * Large on purpose. The short tracker reports where it found the target's patch, and a patch is not a target: on a
+ * uniform wall it can lock onto the wrong part of it, and on a target that turned to face the camera the pattern it
+ * matched no longer exists. 400 is a standard deviation of 20 px, which is a whole distant body — so the filter treats
+ * this as a hint that bends its position a little and its speed not much at all, rather than as an observation. A real
+ * detection arrives with a variance an order of magnitude smaller and overrides it without argument.
+ */
+constexpr float kPicturePositionVariance = 400.0f;
+
 constexpr float kNanosecondsPerSecond = 1e9f;
 
 /// A pause between two results longer than this (the app was in the background) says nothing about how often they come.
@@ -844,6 +855,27 @@ void Tracker::projectTrack(const Track& track, int64_t atNs, TrackView& view) co
                            ? 1.0f
                            : std::max(0.0f, 1.0f - nsToSeconds(unseenNs - holdLimitNs) / std::max(fade, 1e-3f));
     }
+}
+
+bool Tracker::nudgeFromPicture(int trackId, float dx, float dy) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int i = 0; i < trackCount_; ++i) {
+        Track& track = tracks_[i];
+        if (track.id != trackId) {
+            continue;
+        }
+        if (!std::isfinite(dx) || !std::isfinite(dy)) {
+            return false;
+        }
+        // The picture says where the target is now; the filter is told that, with a noise figure far larger than a
+        // detection's. It is a hint about motion, not a measurement of the target, and a short track that locks onto
+        // a similar-looking patch must never be able to drag the box away from what the detector actually saw.
+        const float pictureVariance = kPicturePositionVariance;
+        track.x.update(track.x.position + dx, pictureVariance);
+        track.y.update(track.y.position + dy, pictureVariance);
+        return true;
+    }
+    return false;
 }
 
 int Tracker::snapshot(int64_t atNs, TrackView* out, int capacity, bool includeHidden) const {

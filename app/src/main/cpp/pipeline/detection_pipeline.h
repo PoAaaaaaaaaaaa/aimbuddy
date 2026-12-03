@@ -14,6 +14,7 @@
 
 #include "../capture/roi_capture.h"
 #include "../core/camera_motion.h"
+#include "../core/short_tracker.h"
 #include "../core/colour_blobs.h"
 #include "../core/detection_batch.h"
 #include "../core/frame_thinner.h"
@@ -203,6 +204,21 @@ private:
     bool detectByColour(const RoiFrame& frame, DetectionBatch& batch);
     void learnColourFrom(const RoiFrame& frame);
     void measureCameraMotion(const RoiFrame& frame);
+
+    /// Keeps the locked target's box on it between detections. See the definition.
+    void trackLockedTargetInPicture(const RoiFrame& frame);
+
+public:
+    /**
+     * Tells the pipeline which target the assist is following, so the picture tracker knows what to watch.
+     *
+     * Called from the aim loop, which is where the lock lives. -1 means nothing is followed and the template is
+     * dropped. Safe from any thread.
+     */
+    void setLockedTrackId(int id) { lockedTrackId_.store(id, std::memory_order_relaxed); }
+
+private:
+    std::atomic<int> lockedTrackId_{-1};
 #ifdef AIMBUDDY_DEBUG_HOOKS
     bool detectSynthetic(const RoiFrame& frame, DetectionBatch& batch);
     void dumpFrameIfAsked(const RoiFrame& frame);
@@ -223,6 +239,17 @@ private:
     std::atomic<int> learningResult_{static_cast<int>(ColourLearning::kNone)};
     ColourSink colourSink_;
     Tracker tracker_;
+    /**
+     * Watches the locked target between detections and corrects for motion the filter has not seen yet.
+     *
+     * The filter carries a target forward at its last measured speed. Over one 62 ms interval at 16 detections a
+     * second that is right for a steady runner and 19 to 56 px out for one that reverses, stops, or breaks into a
+     * sprint — measured against a simulation, and on a distant body most of a body. This looks at the pixels instead.
+     *
+     * It holds one template at a time, for the target the assist is following. That is deliberate: a second template
+     * would double the cost for a target nothing is aiming at.
+     */
+    ShortTracker shortTracker_;
     BatchObserver observer_;
     CameraMotion* cameraMotion_ = nullptr;
     std::mutex motionMutex_;              ///< Guards everything about reading the picture's slide: it runs on the capture thread, the log line on the pipeline's.

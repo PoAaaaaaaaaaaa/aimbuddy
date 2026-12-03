@@ -94,14 +94,19 @@ object BundledModels {
             author = "PoA",
             version = 10,
             inputSize = 384,
-            roles = listOf("body", "ignore"),
+            // Both classes are bodies: class 0 is an enemy, class 1 is a teammate. A teammate is *not* an ignored
+            // class here — it is a body the tracker keeps, and the layer that decides which of the two to aim at is
+            // the colour of the rim the game draws, not the class index. Marking it `ignore` instead would make the
+            // decoder drop it with `coveredByIgnored`, which is the right thing for a model whose second class means
+            // "this is the player's own character" and the wrong thing for this one.
+            roles = listOf("body", "body"),
             files = listOf(
                 BundledFile("models/robot-range-v10/model.param", "model.param", 23609L,
                     "4156d53a8be2e5756714f08f16af3e06bd50ef31183123361270b33f963e94ad"),
                 BundledFile("models/robot-range-v10/model.bin", "model.bin", 9620448L,
                     "673aae95f6a1e685874253010acc35b0cd0bb4782b40b664465b9b8581cf1591"),
-                BundledFile("models/robot-range-v10/model.json", "model.json", 288L,
-                    "6483b994d391e31ac9cf267576ea8a29fde59d4f603f520a2ea1492c782b0973"),
+                BundledFile("models/robot-range-v10/model.json", "model.json", 341L,
+                    "9fbdaacab56088db65f009c2cb6002a894800de3b64b7df9887a75b1ebc40979"),
             ),
         ),
     )

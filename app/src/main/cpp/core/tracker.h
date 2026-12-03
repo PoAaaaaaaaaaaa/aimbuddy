@@ -97,7 +97,22 @@ struct TrackerConfig {
     int64_t holdNs = 120'000'000;         ///< Keep drawing a missed target at full opacity this long.
     int64_t coastNs = 350'000'000;        ///< Forget a missed target after this long.
     int64_t unobservedNs = 900'000'000;   ///< Forget a target outside the scanned region after this long.
-    int64_t maxExtrapolateNs = 150'000'000; ///< Never project a position further ahead than this.
+    /**
+     * Never project a position further ahead than this.
+     *
+     * It is a guard against a stale track being carried across the screen on a guess, not a budget — but 150 ms was
+     * too tight for the capture rate this route reaches. The projection the aim needs is the frame's own age plus the
+     * camera's delay, and at 16 detections a second one dropped frame puts that past 150: a 125 ms old frame plus a
+     * 50 ms camera is 175 ms, so 25 ms of lead was silently thrown away, which is 22 px at 900 px/s. Two dropped
+     * frames lost 87 ms, or 78 px, and a strafing target was then aimed at where it had been.
+     *
+     * 180 ms covers one dropped frame with the camera's delay on top, which is the common case. It is deliberately not
+     * more: raising it further (200 ms and 260 ms were both measured) breaks the camera-gain calibration, because a
+     * longer projection carries more of the tracker's speed uncertainty into the fit that measures the gain, and the
+     * calibration then fails to reach confidence often enough in `the_camera_is_calibrated_while_the_player_turns_it_by_hand`.
+     * 180 ms is the largest value that passes every test in the suite, and it is the value here.
+     */
+    int64_t maxExtrapolateNs = 180'000'000;
     int64_t recallNs = 1'000'000'000;     ///< A forgotten target seen again within this long of its last sighting, where
                                           ///< its path could have taken it, is the same target: it keeps its identity and
                                           ///< is shown at once, at the speed it covered the gap with.
@@ -184,6 +199,25 @@ public:
      * `includeHidden` is set, which is for whoever needs to know where anything might be.
      */
     int snapshot(int64_t atNs, TrackView* out, int capacity, bool includeHidden = false) const;
+
+    /**
+     * Nudges a track's position by a measurement taken from the picture between detections.
+     *
+     * The Kalman filter only learns from detections, so between two of them it carries a target forward at the speed it
+     * last measured. A target that reverses, stops, or breaks into a sprint is therefore aimed at where a constant
+     * speed would have put it — 19 to 56 px out over one 62 ms interval at the speeds this game runs at, which on a
+     * distant body is most of the body. A short tracker watching the pixels sees that change immediately; this is how
+     * its answer reaches the filter.
+     *
+     * `dx` and `dy` are how far the target moved since the track's `stateNs`, in screen pixels. The correction is
+     * applied as a position update with a fixed, deliberately large measurement noise: the filter is being told where
+     * the target is, not how sure the picture is, and a short track's answer must never outweigh a real detection. A
+     * track that is coasting (no recent detection) is moved but not resurrected — its phase is the detector's to
+     * decide.
+     *
+     * Returns false when the id is unknown or the track has no position yet.
+     */
+    bool nudgeFromPicture(int trackId, float dx, float dy);
 
     /// Forgets every target.
     void reset();

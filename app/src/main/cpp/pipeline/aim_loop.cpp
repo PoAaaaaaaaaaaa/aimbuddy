@@ -267,7 +267,14 @@ void AimLoop::stepWhileActive(int64_t nowNs) {
     }
     logChanges(state);
     fingerDown_.store(controller_.isTouching(), std::memory_order_relaxed);
-    lockedTrack_.store(controller_.lockedTrackId(), std::memory_order_relaxed);
+    const int lockedId = controller_.lockedTrackId();
+    lockedTrack_.store(lockedId, std::memory_order_relaxed);
+    // Tell whoever is interested which target is being followed. The pipeline's picture tracker watches it between
+    // detections; without that it would keep a template for a target that has been let go of.
+    if (lockSink_ != nullptr && lockedId != reportedLock_) {
+        reportedLock_ = lockedId;
+        lockSink_(lockedId);
+    }
 }
 
 /** Writes a log line when the helper changes state or the assist finger goes down or up. */

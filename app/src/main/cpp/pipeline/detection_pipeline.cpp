@@ -260,6 +260,66 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
         ++slideFrames_;
     }
     lastFrameNs_ = frame.captureTimeNs;
+    trackLockedTargetInPicture(frame);
+}
+
+/**
+ * Keeps the locked target's box on it between detections, by looking at the picture.
+ *
+ * Runs on the capture thread for every frame, including the ones the detector never sees. What it corrects is the gap
+ * between two detections: the filter carries a target forward at its last measured speed, and a target that reverses,
+ * stops or accelerates does something else. Measured against a simulation, that gap is 19 to 56 px over one 62 ms
+ * interval at the speeds this game runs at, and a distant body is 40 px tall.
+ *
+ * It is deliberately narrow. Only the target the assist is following is tracked — a template for every box would cost
+ * the same work again for targets nothing is aiming at — and the correction is passed to the filter as a hint with a
+ * large variance, never as an observation. A short tracker that locked onto the wrong patch can then bend the box a
+ * little; it cannot drag it away from where the detector says the target is.
+ */
+void DetectionPipeline::trackLockedTargetInPicture(const RoiFrame& frame) {
+    const int lockedId = lockedTrackId_.load(std::memory_order_relaxed);
+    if (lockedId < 0 || frame.rgba.empty() || frame.roi.side <= 0) {
+        shortTracker_.clear();
+        return;
+    }
+    // Where the target is in the capture image, and where the filter says it will be in this frame.
+    TrackView views[kMaxTracks];
+    const int count = tracker_.snapshot(frame.captureTimeNs, views, kMaxTracks, true);
+    const TrackView* locked = nullptr;
+    for (int i = 0; i < count; ++i) {
+        if (views[i].id == lockedId) {
+            locked = &views[i];
+            break;
+        }
+    }
+    if (locked == nullptr) {
+        shortTracker_.clear();
+        return;
+    }
+    // Everything here is in capture pixels; the tracker's views are in screen pixels.
+    const float captureOfScreen = 1.0f / frame.geometry.screenPerCapture();
+    const float offsetX = static_cast<float>(frame.roi.x);
+    const float offsetY = static_cast<float>(frame.roi.y);
+    const ShortBox box{(locked->centerX - locked->width * 0.5f) * captureOfScreen - offsetX,
+                       (locked->centerY - locked->height * 0.5f) * captureOfScreen - offsetY,
+                       locked->width * captureOfScreen, locked->height * captureOfScreen};
+
+    if (!shortTracker_.hasTarget()) {
+        // First frame with a lock: take the template from what the detector has already placed.
+        shortTracker_.setTarget(frame.rgba.data(), frame.roi.side, box);
+        return;
+    }
+    // The filter already moved the box to this frame's instant, so the prediction is that it has not moved further.
+    const ShortTracker::Result found = shortTracker_.match(frame.rgba.data(), frame.roi.side, 0.0f, 0.0f);
+    if (!found.found) {
+        // Nothing convincing in the picture. Re-take the template from the filter's own position, which keeps the
+        // template following the target through a bad patch instead of holding one that no longer exists.
+        shortTracker_.setTarget(frame.rgba.data(), frame.roi.side, box);
+        return;
+    }
+    // Back to screen pixels, and only a correction: the box the filter holds is already at this frame's instant.
+    const float screenPerCapture = frame.geometry.screenPerCapture();
+    tracker_.nudgeFromPicture(lockedId, found.dx * screenPerCapture, found.dy * screenPerCapture);
 }
 
 #ifdef AIMBUDDY_DEBUG_HOOKS

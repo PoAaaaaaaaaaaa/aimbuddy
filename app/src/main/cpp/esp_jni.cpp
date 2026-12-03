@@ -459,6 +459,9 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     g_pipeline.start();
     g_aimLoop.setConfigSource(makeAimLoopConfig);
     g_aimLoop.setLearnedSink(keepLearnedCamera);
+    // The pipeline's picture tracker needs to know what is being followed. This is the one place the two are wired
+    // together, which is why the aim loop reports the lock through a callback instead of reaching for the pipeline.
+    g_aimLoop.setLockSink([](int trackId) { g_pipeline.setLockedTrackId(trackId); });
     g_aimLoop.start();
     return JNI_TRUE;
 }
