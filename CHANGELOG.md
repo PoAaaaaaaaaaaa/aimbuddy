@@ -50,6 +50,36 @@ rounds of work went into the capture without knowing.
 
 ## Unreleased
 
+### Fixed — int8 inference is on, which fixes both the crash and the model
+
+V10's weights are int8 and every one of its 102 weighted layers carries an `int8_scale_term`. The app was reading them
+with `use_int8_inference` off, so ncnn took one byte per weight as four and every layer after the first read from the
+wrong offset. That is what produced both symptoms that were reported as separate problems:
+
+- **the app crashed on start** — `SIGSEGV / SEGV_ACCERR` inside `load_model`, from `loadModelFiles`, before a frame;
+- **the model detected nothing** — when it did load, the class scores came out at 0.0002 and the boxes were noise.
+
+An earlier attempt at this set `use_int8_storage` and `use_int8_arithmetic` along with the inference flag. Those two
+are in ncnn's *"options for gpu inference"* group; setting them on a CPU net is what made that attempt crash, and the
+conclusion drawn from it — "int8 crashes this build, leave it off" — was wrong. Only `use_int8_inference` is set.
+
+This was settled by running the model through this exact `libncnn.a` on a host, not by reasoning about it:
+
+| | result |
+|---|---|
+| int8 off | `SIGSEGV`, exit 139, inside `load_model` |
+| int8 on | loads, runs, output `(6, 3024)`, no NaN |
+| int8 on, real game frame | 12 anchors above 0.35 for the teammate class, highest 0.6675; none for the enemy class |
+
+The frame used was a screenshot of the game with one cyan-rimmed character in it — a teammate by this model's own rule
+— and the model called it a teammate and nothing else. That is the behaviour the model card describes, from the model
+as shipped.
+
+Two earlier conclusions in this file were wrong and are corrected here: that the model package was inconsistent, and
+that int8 could not be enabled. Both came from testing on a synthetic image and from a crash caused by the GPU-only
+flags. The offsets do add up — the file holds 102 int8 convolutions plus two `MemoryData` constant tables, and the
+per-layer layout is a 4-byte tag, the int8 weights, `2 * out` float32 scales and one bias scale.
+
 ### Changed — V10 ships with both classes as bodies, and a new `model.json`
 
 The V10 package was reissued with a different profile: `roles: ["body", "body"]` rather than `["body", "ignore"]`, and

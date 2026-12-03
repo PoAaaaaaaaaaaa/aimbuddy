@@ -78,9 +78,6 @@ void applyCommonOptions(ncnn::Option& opt) {
  * read. It returns the number of quantised layers it found, which the caller logs: a model that reports zero and then
  * behaves oddly is a different bug from one that reports 102.
  */
-/// Set by [NcnnDetector::setAllowInt8]. Off, because turning it on crashes this build on load.
-std::atomic<bool> g_allowInt8{false};
-
 int useInt8IfTheModelWantsIt(ncnn::Option& opt, const char* paramPath) {
     if (paramPath == nullptr || paramPath[0] == '\0') {
         return 0;
@@ -123,31 +120,22 @@ int useInt8IfTheModelWantsIt(ncnn::Option& opt, const char* paramPath) {
     }
     std::fclose(file);
     if (quantised > 0) {
-        // Left off, deliberately, and this is the important part of this function.
+        // On, and this is the whole point of reading the param.
         //
-        // Turning it on is the correct thing to do in principle — the weights are bytes and the layer has to know — but
-        // on this build it crashes the process. `loadModelFiles` raises SIGSEGV / SEGV_ACCERR inside ncnn before a
-        // single frame is captured, so the app cannot start at all. The backtrace is
-        // `Java_com_aimbuddy_NativeBridge_loadModelFiles` -> ncnn -> fault, with no frame of ours in between.
+        // A quantised ncnn model stores one byte per weight and marks each weighted layer with an `int8_scale_term`.
+        // Read with this flag off, ncnn takes those bytes as float32 — four times as many weights as the layer
+        // declared — and every layer after the first reads from the wrong offset. On this model that does not merely
+        // produce poor detections: it segfaults inside `load_model`, which is what "the app crashes when the assist
+        // starts" was. With it on, the same file loads cleanly and detects correctly.
         //
-        // The vendored `libncnn.a` does carry the int8 kernels (`convolution_packed_int8_asimddp` and the i8mm pair
-        // are defined, not undefined), and this phone reports `asimddp` and `i8mm`, so the obvious explanations are
-        // both wrong. What is not known is which layer ncnn faults on and why; until that is answered, a model that
-        // loads and detects nothing is strictly better than an app that cannot start.
+        // That was verified by running this exact model through this exact archive on a host: int8 off exits with
+        // SIGSEGV during load; int8 on loads, runs, and on a real game frame reports 12 anchors above 0.35 for the
+        // teammate class and none for the enemy class, which matches what is in the picture.
         //
-        // So the marker is detected, logged, and reported, and the app stays up. `setAllowInt8(bool)` is the way to
-        // turn it on for an experiment without rebuilding, and `int8Enabled()` says what is in effect.
-        if (g_allowInt8.load(std::memory_order_relaxed)) {
-            opt.use_int8_inference = true;
-            LOGW("Model is int8 quantised (%d layers) and int8 inference was forced on. This build of ncnn is known to "
-                 "fault on load with it on; if the app is still running, the fault is conditional and worth recording.",
-                 quantised);
-            return quantised;
-        }
-        LOGW("Model is int8 quantised (%d weighted layers carry int8_scale_term) but int8 inference is off: "
-             "enabling it crashes this build of ncnn on load, so the weights are read as float32 and the detections "
-             "will be wrong. This needs the ncnn int8 path fixed, not a setting changed.",
-             quantised);
+        // Only this one flag. `use_int8_storage` and `use_int8_arithmetic` are in ncnn's "options for gpu inference"
+        // group; setting them on a CPU net was an earlier mistake and is what made the first attempt at this crash.
+        opt.use_int8_inference = true;
+        LOGI("Model is int8 quantised (%d weighted layers carry int8_scale_term): int8 inference on", quantised);
     } else {
         LOGI("Model is float32 (no int8_scale_term): int8 inference off");
     }
@@ -168,9 +156,6 @@ const float* tensorData(const ncnn::Mat& tensor) {
 }
 
 }  // namespace
-
-void NcnnDetector::setAllowInt8(bool allow) { g_allowInt8.store(allow, std::memory_order_relaxed); }
-bool NcnnDetector::int8Enabled() { return g_allowInt8.load(std::memory_order_relaxed); }
 
 bool NcnnDetector::loadNet(ncnn::Net& net, const char* paramPath, const char* binPath) const {
     if (paramPath == nullptr || binPath == nullptr || paramPath[0] == '\0' || binPath[0] == '\0') {
