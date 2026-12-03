@@ -97,3 +97,5 @@ docs/deferred.md
 
 # Build outputs kept outside the tree
 deliver/
+ncnnrun
+probe
