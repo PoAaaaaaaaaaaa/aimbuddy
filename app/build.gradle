@@ -244,17 +244,15 @@ android {
             // Shizuku or root must be able to execute, and only a file on disk can be executed.
             useLegacyPackaging = true
             pickFirsts += ['**/libc++_shared.so']
-            // No libomp.so in the APK at all.
+            // LiteRT ships a libomp.so and the NDK ships another; they are different builds (975,976 bytes against
+            // 1,205,616) with different internal layouts. ncnn's int8 kernels call the OpenMP runtime directly, so the
+            // packaged copy has to be the one libncnn.a was compiled against. Packaging LiteRT's is what made every
+            // int8 convolution call into a mismatched runtime and fault — the SIGSEGV in `load_model` on the device.
             //
-            // LiteRT ships one and the NDK ships another, and they are different builds: 975,976 bytes against
-            // 1,205,616. ncnn's int8 convolution kernels call the OpenMP runtime directly, so whichever one ends up in
-            // the process has to be the one the archive was compiled against. Packaging LiteRT's made those calls land
-            // on a runtime with a different internal layout, which faults on the first int8 convolution — the SIGSEGV
-            // in `load_model` that happened on the device and not on a host.
-            //
-            // The native build now links the NDK's libomp.a statically (see CMakeLists.txt), so the only OpenMP
-            // runtime in the process is the one inside libesp_native.so. Nothing needs to be packaged.
-            excludes += ['**/libomp.so']
+            // The native build links the NDK's libomp.a statically when it can (see CMakeLists.txt), and then nothing
+            // is packaged at all. When it cannot, the NDK's shared copy is the one that must win here, and
+            // `verifyNoLiteRtLibomp` below fails the build if LiteRT's did instead.
+            pickFirsts += ['**/libomp.so']
         }
         resources {
             // Strip unnecessary resource files from the APK
@@ -331,3 +329,43 @@ dependencies {
     liteRt "com.google.ai.edge.litert:litert-gpu:${liteRtVersion}@aar"
 }
 
+
+// =============================================================================
+// Fails the build when the packaged libomp.so is not the NDK's.
+//
+// LiteRT's copy and the NDK's are different builds and ncnn's int8 kernels call into whichever one is loaded. Getting
+// this wrong produces a SIGSEGV inside `load_model` that only appears on a device, and only with a quantised model —
+// which took a long time to find once. A build that cannot get it wrong is worth more than a comment saying not to.
+//
+// The check is a size comparison: the two builds differ by a quarter of a megabyte, so there is no ambiguity. When the
+// native build linked libomp statically there is no file at all and the check passes trivially.
+// =============================================================================
+tasks.register("verifyNoLiteRtLibomp") {
+    description = "Fails if the APK carries LiteRT's libomp.so instead of the NDK's"
+    def apkDir = layout.buildDirectory.dir("outputs/apk/debug")
+    doLast {
+        def apks = apkDir.get().asFile.listFiles({ f -> f.name.endsWith(".apk") } as FileFilter)
+        if (apks == null || apks.isEmpty()) {
+            logger.lifecycle("verifyNoLiteRtLibomp: no debug APK yet, nothing to check")
+            return
+        }
+        def apk = apks.max { it.lastModified() }
+        def entries = new java.util.zip.ZipFile(apk).withCloseable { zip ->
+            zip.entries().findAll { it.name.endsWith("libomp.so") }.collect { it.name to it.size }
+        }
+        if (entries.isEmpty()) {
+            logger.lifecycle("verifyNoLiteRtLibomp: no libomp.so packaged (linked statically) — ok")
+            return
+        }
+        entries.each { name, size ->
+            // The NDK r26 archive is 1,205,616 bytes; LiteRT's is 975,976. Anything under a megabyte is LiteRT's.
+            if (size < 1000000) {
+                throw new GradleException(
+                    "${name} in ${apk.name} is ${size} bytes, which is LiteRT's build, not the NDK's. " +
+                    "ncnn's int8 kernels were compiled against the NDK's and will fault at load. " +
+                    "See the OpenMP block in CMakeLists.txt.")
+            }
+            logger.lifecycle("verifyNoLiteRtLibomp: ${name} is ${size} bytes — the NDK's, ok")
+        }
+    }
+}

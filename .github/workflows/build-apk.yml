@@ -65,6 +65,9 @@ jobs:
         run: |
           chmod +x ./gradlew
           ./gradlew --no-daemon assembleDebug
+          # Fails the job if the APK carries LiteRT's libomp.so instead of the NDK's: ncnn's int8 kernels were
+          # compiled against the NDK's and fault at load with the other one. See the task in app/build.gradle.
+          ./gradlew --no-daemon verifyNoLiteRtLibomp
 
       - name: Show the APKs
         shell: bash

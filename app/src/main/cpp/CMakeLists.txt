@@ -253,22 +253,34 @@ endif()
 # A static libomp removes the question. There is no libomp.so to get wrong, no merge order to depend on, and no
 # version skew between the archive and the runtime.
 # =============================================================================
+# =============================================================================
+# OpenMP, linked statically.
+#
+# The vendored NCNN archive calls the OpenMP runtime directly: its int8 convolution kernels are `__kmpc_*` call sites,
+# resolved when the library loads. Linking the shared runtime means whatever libomp.so ends up in the APK has to be the
+# same build the archive was compiled against, and it is not — LiteRT ships one of 975,976 bytes and the NDK ships one
+# of 1,205,616, with different internal layouts. Packaging LiteRT's made every int8 convolution call into a mismatched
+# runtime and fault on the first one, which is the SIGSEGV in `load_model` that happened on the device only.
+#
+# A static archive removes the question: there is no libomp.so to get wrong. The path is found by searching the NDK
+# rather than by assuming a layout, because the clang directory name is the NDK's business and changed between
+# releases.
+# =============================================================================
 find_package(OpenMP)
 if(OpenMP_CXX_FOUND)
-    # Prefer the static archive when the toolchain has one. NDK r26 and later ship `libomp.a` beside `libomp.so` for
-    # every ABI; the location below is the one the NDK's own clang uses.
-    get_filename_component(_ndk_root "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
-    get_filename_component(_ndk_root "${_ndk_root}" DIRECTORY)
-    get_filename_component(_ndk_root "${_ndk_root}" DIRECTORY)
-    set(_omp_static "${_ndk_root}/lib/clang/17/lib/linux/aarch64/libomp.a")
-    if(EXISTS "${_omp_static}")
+    file(GLOB _omp_archives
+         "${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux/${ANDROID_ABI}/libomp.a")
+    message(STATUS "Looking for a static libomp under ${CMAKE_ANDROID_NDK} for ${ANDROID_ABI}: [${_omp_archives}]")
+    if(_omp_archives)
+        list(GET _omp_archives 0 _omp_static)
         message(STATUS "Linking OpenMP statically from ${_omp_static}")
         target_link_libraries(esp_native "${_omp_static}")
-        # The archive needs the usual system pieces that the shared one pulled in by itself.
         target_link_libraries(esp_native dl m)
     else()
-        message(WARNING "No static libomp.a in the NDK; falling back to the shared runtime, which LiteRT also ships "
-                        "and which is a different build. Check that the packaged libomp.so is the NDK's.")
+        # No archive. Link the shared one *and* make sure the NDK's copy is what gets packaged — the build then has
+        # a libomp.so in it, and the check below fails loudly if that is not the NDK's.
+        message(WARNING "No static libomp.a in this NDK; linking the shared runtime. The packaged libomp.so must be "
+                        "the NDK's own, not LiteRT's.")
         target_link_libraries(esp_native OpenMP::OpenMP_CXX)
     endif()
 else()
