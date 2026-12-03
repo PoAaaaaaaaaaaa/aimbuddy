@@ -50,6 +50,39 @@ rounds of work went into the capture without knowing.
 
 ## Unreleased
 
+### Fixed — the app no longer crashes on start, and int8 is off until its fault is understood
+
+Turning on `use_int8_inference` for V10 made the app die before it could show a frame. The device log is explicit:
+
+```
+F libc : Fatal signal 11 (SIGSEGV), code 2 (SEGV_ACCERR) in tid (aimbuddy-assist)
+F DEBUG: #07 pc ... libesp_native.so (Java_com_aimbuddy_NativeBridge_loadModelFiles+376)
+```
+
+It faults inside ncnn during `loadModelFiles`, with no frame of ours in between, so the failure is in reading the
+weights rather than in anything the app does with them.
+
+Two explanations were checked and are both wrong, which is worth recording because they are the obvious ones:
+
+- **The int8 kernels are missing from the vendored `libncnn.a`.** They are not: `convolution_packed_int8_asimddp`,
+  `convolution_im2col_gemm_int8_asimddp` and their i8mm counterparts are all defined symbols.
+- **The phone does not have the dot-product instructions.** It does: `/proc/cpuinfo` lists `asimddp` and `i8mm`.
+
+What is still unknown is which layer ncnn faults on and why. So int8 inference is off again — a model that loads and
+detects nothing is better than an app that cannot start — and the quantisation marker is still detected and logged, so
+the situation is visible rather than silent:
+
+```
+W Model is int8 quantised (102 weighted layers carry int8_scale_term) but int8 inference is off:
+  enabling it crashes this build of ncnn on load, so the weights are read as float32 and the detections will be wrong.
+```
+
+`NcnnDetector::setAllowInt8(true)` turns it back on at runtime for an experiment without a rebuild.
+
+The honest state of V10 is therefore: **the crash is fixed, and the model still does not work.** Its weights are int8
+and are being read as float32. Either the ncnn int8 path needs fixing, or V10 needs exporting as float32 — those are
+the two ways forward, and neither is a setting.
+
 ### Fixed — the model is read as int8 when its weights are int8, which is why V10 did nothing
 
 Robot Range V10 is a quantised model: every one of its 102 weighted layers carries an `int8_scale_term` — the `8=`

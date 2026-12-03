@@ -62,6 +62,22 @@ private:
     /// How many weighted layers the loaded model declared as int8 quantised; 0 for a float32 model.
     int int8Quantised_ = 0;
 
+public:
+    /**
+     * Whether a quantised model's weights are read as int8.
+     *
+     * Off by default because enabling it crashes this build of ncnn on load — see `useInt8IfTheModelWantsIt` in the
+     * .cpp for the evidence and what is still unknown. This is here so the experiment can be run without a rebuild,
+     * and so that turning it back on is one line once the fault is understood rather than a re-derivation.
+     */
+    static void setAllowInt8(bool allow);
+    static bool int8Enabled();
+
+    /// The number of quantised weighted layers in the loaded model, or 0 for a float32 one.
+    int int8QuantisedLayers() const { return int8Quantised_; }
+
+private:
+
     int inputIndex_ = 0;
     int outputIndex_ = 0;
     std::string paramPath_;
