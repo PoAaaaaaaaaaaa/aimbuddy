@@ -355,7 +355,7 @@ tasks.register("ensureNdkLibomp") {
         }
         def apk = apks.max { it.lastModified() }
         def packaged = new java.util.zip.ZipFile(apk).withCloseable { zip ->
-            zip.entries().findAll { it.name.endsWith("libomp.so") }.collect { it.name to it.size }
+            zip.entries().findAll { e -> e.name.endsWith("libomp.so") }.collect { e -> [e.name, e.size] }
         }
         if (packaged.isEmpty()) {
             throw new GradleException(
@@ -363,7 +363,9 @@ tasks.register("ensureNdkLibomp") {
                 "${vendored}. Check the jniLibs source directories in this file.")
         }
         def want = vendored.length()
-        packaged.each { name, size ->
+        packaged.each { entry ->
+            def name = entry[0]
+            def size = entry[1]
             if (size != want) {
                 throw new GradleException(
                     "${name} in ${apk.name} is ${size} bytes; the NDK's is ${want}. That is LiteRT's build, which " +
