@@ -59,6 +59,9 @@ private:
 
     bool gpuLoaded_ = false;
     Backend backend_ = Backend::kCpu;
+    /// How many weighted layers the loaded model declared as int8 quantised; 0 for a float32 model.
+    int int8Quantised_ = 0;
+
     int inputIndex_ = 0;
     int outputIndex_ = 0;
     std::string paramPath_;

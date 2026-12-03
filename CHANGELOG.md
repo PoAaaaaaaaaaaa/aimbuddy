@@ -50,6 +50,35 @@ rounds of work went into the capture without knowing.
 
 ## Unreleased
 
+### Fixed — the model is read as int8 when its weights are int8, which is why V10 did nothing
+
+Robot Range V10 is a quantised model: every one of its 102 weighted layers carries an `int8_scale_term` — the `8=`
+field on the layer line, `1` for per-layer scales and `2` for per-channel — and its `.bin` therefore holds one byte per
+weight rather than four. The app never set `use_int8_inference`, so ncnn read those bytes as float32, took four times
+as many weights as each layer declared, and every layer after the first read from the wrong offset.
+
+Nothing failed. The network loaded, ran, and returned a `(6, 3024)` tensor of exactly the right shape. The tensor was
+nonsense. From the outside that is "the model has no effect", which is what it was reported as, and it is the worst
+shape a bug can take: everything that could have complained did not.
+
+The numbers that pin it down, from the two models this project has shipped:
+
+| | weighted layers with `8=` | declared weights | as float32 | `.bin` |
+|---|---|---|---|---|
+| V7 | 0 of 102 | 2,373,888 | 9.5 MB | 9.60 MB — float32, matches |
+| V10 | 102 of 102 | 9,449,184 | 37.8 MB | 9.62 MB — one byte each, matches int8 |
+
+V10's `.bin` read as float32 begins `1.221e-39, 130.8, -1.013e+04, 1.914e-23`; V7's begins `0, -3.233, 0.8444,
+3.318`. The first is not weights. The second is.
+
+`useInt8IfTheModelWantsIt` now reads the `.param` before the net is loaded, counts the weighted layers that carry the
+marker, and turns on `use_int8_inference`, `use_int8_storage` and `use_int8_arithmetic` when there are any. It applies
+to both backends, because the weights are the same bytes whichever reads them, and it logs which of the two it found so
+a future model swap that changes the answer says so in the log rather than in a bug report.
+
+`int8_param_test.cpp` pins the decision against both real `.param` files, so a swap that flips the answer fails a test
+instead of shipping.
+
 ### Changed — the shipped model is Robot Range V10
 
 Same graph as V7 — 320 layers, 3024 anchors, two classes — with new weights, so the decoding is unchanged. What

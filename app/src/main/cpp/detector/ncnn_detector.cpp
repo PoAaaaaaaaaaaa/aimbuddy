@@ -53,6 +53,82 @@ void applyCommonOptions(ncnn::Option& opt) {
     opt.use_winograd_convolution = true;
     opt.openmp_blocktime = kSpinWaitMs;
     opt.flush_denormals = 3;  // tiny float values are flushed to zero, which is faster on ARM
+
+    // Int8 inference is decided per model, not here — see [useInt8IfTheModelWantsIt]. The default has to be *off*
+    // because a float32 model read with int8 on is as broken as the reverse.
+    opt.use_int8_inference = false;
+    opt.use_int8_storage = false;
+    opt.use_int8_arithmetic = false;
+}
+
+/**
+ * Turns on int8 inference when the model's `.param` says its weights are quantised.
+ *
+ * A quantised ncnn model marks each convolution with an `int8_scale_term` — the `8=` field on the layer line, which is
+ * 1 or 2 depending on whether the scales are per-layer or per-channel. The `.bin` then holds those weights as one byte
+ * each plus their scales, which is why a quantised model of the same graph is a quarter the size on disk.
+ *
+ * Reading such a file with `use_int8_inference = false` does not fail: ncnn takes the bytes as float32, gets four times
+ * as many weights as the layer declared, and every layer after the first is reading from the wrong offset. The network
+ * still runs, still produces a `(6, 3024)` tensor of the right shape, and the tensor is nonsense. That is what a
+ * "the model has no effect" report looks like from the inside — nothing errors, the boxes are just wrong.
+ *
+ * The check is on the param text, because that is where the marker is and it costs one pass over a file already being
+ * read. It returns the number of quantised layers it found, which the caller logs: a model that reports zero and then
+ * behaves oddly is a different bug from one that reports 102.
+ */
+int useInt8IfTheModelWantsIt(ncnn::Option& opt, const char* paramPath) {
+    if (paramPath == nullptr || paramPath[0] == '\0') {
+        return 0;
+    }
+    std::FILE* file = std::fopen(paramPath, "rb");
+    if (file == nullptr) {
+        return 0;
+    }
+    int quantised = 0;
+    char line[1024];
+    bool first = true;
+    while (std::fgets(line, sizeof(line), file) != nullptr) {
+        if (first) {
+            first = false;   // the magic number
+            continue;
+        }
+        // A layer line: "Convolution conv_3 1 1 in0 1 0=32 ... 8=2". Only convolutions and inner products carry
+        // int8_scale_term; a layer that merely has an "8=" is not a quantised one, so the type is checked too.
+        const char* space = std::strchr(line, ' ');
+        if (space == nullptr) {
+            continue;
+        }
+        const size_t typeLength = static_cast<size_t>(space - line);
+        const bool weighted =
+            (typeLength == 12 && std::strncmp(line, "Convolution", 11) == 0) ||
+            (typeLength == 21 && std::strncmp(line, "ConvolutionDepthWise", 20) == 0) ||
+            (typeLength == 12 && std::strncmp(line, "InnerProduct", 12) == 0) ||
+            (typeLength == 13 && std::strncmp(line, "Deconvolution", 13) == 0);
+        if (!weighted) {
+            continue;
+        }
+        // " 8=" and then a digit; matching on " 8=" keeps "18=" and "0=8" from counting.
+        for (const char* at = space; (at = std::strstr(at, " 8=")) != nullptr; at += 3) {
+            const char next = at[3];
+            if (next == '1' || next == '2') {
+                ++quantised;
+                break;
+            }
+        }
+    }
+    std::fclose(file);
+    if (quantised > 0) {
+        opt.use_int8_inference = true;
+        // Storage and arithmetic both follow: the weights arrive as bytes, so the layer has to be prepared to hold them
+        // that way, and the multiply has to be done in int8 for the speed the quantisation was for.
+        opt.use_int8_storage = true;
+        opt.use_int8_arithmetic = true;
+        LOGI("Model is int8 quantised (%d weighted layers carry int8_scale_term): int8 inference on", quantised);
+    } else {
+        LOGI("Model is float32 (no int8_scale_term): int8 inference off");
+    }
+    return quantised;
 }
 
 /// A flat grey image of the given size, used to probe and time the network.
@@ -118,6 +194,9 @@ bool NcnnDetector::load(const ModelFiles& files, const ModelProfile& profile) {
     binPath_ = files.weightsPath;
 
     applyCommonOptions(cpuNet_.opt);
+    // Before the net reads anything: whether these weights are bytes or floats decides how they are read, and getting
+    // it wrong produces a network that runs, returns the right shape, and is wrong.
+    int8Quantised_ = useInt8IfTheModelWantsIt(cpuNet_.opt, paramPath_.c_str());
     cpuNet_.opt.use_vulkan_compute = false;
     cpuNet_.opt.num_threads = fastCoreThreadCount();
     if (!loadNet(cpuNet_, paramPath_.c_str(), binPath_.c_str()) || cpuNet_.input_indexes().empty() ||
@@ -186,6 +265,8 @@ void NcnnDetector::chooseBackend(const std::function<bool()>& shouldStop) {
     float gpuMs = -1.0f;
     if (ncnn::get_gpu_count() > 0 && ncnn::get_gpu_info().type() != kGpuTypeCpu && !gpuLoaded_) {
         applyCommonOptions(gpuNet_.opt);
+        // The same decision as the CPU net: the weights are the same bytes whichever backend reads them.
+        useInt8IfTheModelWantsIt(gpuNet_.opt, paramPath_.c_str());
         gpuNet_.opt.use_vulkan_compute = true;
         gpuNet_.set_vulkan_device(ncnn::get_default_gpu_index());
         gpuLoaded_ = loadNet(gpuNet_, paramPath_.c_str(), binPath_.c_str());
