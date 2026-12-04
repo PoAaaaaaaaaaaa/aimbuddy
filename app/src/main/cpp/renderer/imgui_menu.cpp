@@ -1155,6 +1155,11 @@ bool drawInfoTab(Settings& s, int bodyCount) {
     ImGui::Text("%s: %.0f", T(Key::InfoOverlayFps), g_measuredFps);
     ImGui::Text("%s: %.0f", T(Key::InfoDetectionsPerSecond), stats.detectionsPerSecond);
     ImGui::Text("%s: %.0f ms (%s)", T(Key::InfoDelay), stats.frameAgeMs, stats.backend);
+    // Only the ONNX format can end up here with something to say: its NPU either takes the graph or quietly leaves it to
+    // the CPU, and a run that is twenty times slower than it should be needs to be explained rather than just reported.
+    if (stats.backendNote != nullptr && stats.backendNote[0] != '\0') {
+        ImGui::TextWrapped("%s", stats.backendNote);
+    }
     ImGui::Text("%s: %d", T(Key::InfoTargets), bodyCount);
     ImGui::Text("%s: %dx%d", T(Key::InfoScreen), g_windowWidth, g_windowHeight);
     ImGui::TextDisabled("github.com/1337XCode/AimBuddy");

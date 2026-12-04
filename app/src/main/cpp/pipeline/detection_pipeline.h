@@ -63,6 +63,8 @@ public:
         float detectionsPerSecond = 0.0f;
         uint64_t replacedFrames = 0;        ///< Frames skipped because a newer one arrived first.
         const char* backend = "";
+        /// Why the network is not on the fastest processor it could have used; empty when it is. See Detector::backendNote.
+        const char* backendNote = "";
     };
 
     DetectionPipeline();
@@ -99,7 +101,13 @@ public:
     int modelInputSize() const { return detector_ != nullptr ? detector_->inputSize() : 0; }
 
     /// Releases the loaded model, as a load that failed does. Must not be called while running.
-    void unloadModel() { detector_.reset(); }
+    void unloadModel() {
+        detector_.reset();
+        // The note points into the detector that made it, so it cannot outlive it: cleared here rather than left
+        // dangling, which would be read the moment the screen asked for stats after an unload.
+        backend_.store("", std::memory_order_relaxed);
+        backendNote_.store("", std::memory_order_relaxed);
+    }
 
     /**
      * Chooses what finds the targets: the loaded model (the default) or a colour, which needs no model.
@@ -323,6 +331,8 @@ private:
     std::atomic<float> frameAgeMs_{0.0f};
     std::atomic<float> detectionsPerSecond_{0.0f};
     std::atomic<const char*> backend_{""};
+    /// Why the detector is on its slower processor, when it is; set beside `backend_` and never freed.
+    std::atomic<const char*> backendNote_{""};
     std::atomic<int64_t> lastBatchNs_{0};   ///< When the newest result came; read by stats() from another thread.
     int64_t lastLogNs_ = 0;
 };

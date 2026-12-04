@@ -52,6 +52,51 @@ void noteIfFailed(const OrtApi& api, OrtStatus* status, const char* what) {
 
 }  // namespace
 
+/**
+ * Sets `onNpu_` from what the session actually did, not from what it was asked for.
+ *
+ * ONNX Runtime does not report provider placement through its C API (`SessionGetProviders` is a C++/Java API only),
+ * and it does not report failure either: when the QNN backend cannot start — QAIRT too old, the DSP refusing the
+ * graph — `CreateSession` still succeeds and every node is quietly left to the CPU. That is how a phone with a stale
+ * `/vendor/lib64/libQnnHtp.so` came to claim "NPU (QNN)" while running at 64 ms a frame.
+ *
+ * The one thing that cannot lie is the clock, and the gap is not a subtle one: this model takes about 0.85 ms on the
+ * DSP and 60 ms or more on the CPU, so any threshold in between separates them. The probe runs the session a few times
+ * and keeps the fastest, because the first run after a session is made pays for the DSP's own finalisation.
+ */
+bool OrtDetector::confirmNpuByTiming() {
+    constexpr int kProbeRuns = 3;
+    // Three times the DSP's cost and well under a third of the CPU's: this model cannot land between 2.5 ms and 60 ms.
+    constexpr float kMaxNpuMs = 5.0f;
+    if (session_ == nullptr) {
+        onNpu_ = false;
+        return false;
+    }
+    float best = 1e9f;
+    for (int i = 0; i < kProbeRuns; ++i) {
+        const auto began = std::chrono::steady_clock::now();
+        const bool ok = run(0);
+        const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - began).count();
+        if (!ok) {
+            npuUnavailableReason_ = "the probe run through the QNN provider failed";
+            onNpu_ = false;
+            return false;
+        }
+        if (ms < best) {
+            best = ms;
+        }
+    }
+    if (best > kMaxNpuMs) {
+        npuUnavailableReason_ = "the DSP accepted no part of the graph (" + std::to_string(best) + " ms a frame)";
+        LOGW("%s", npuUnavailableReason_.c_str());
+        onNpu_ = false;
+        return false;
+    }
+    LOGI("The NPU runs the model in %.2f ms a frame", best);
+    onNpu_ = true;
+    return true;
+}
+
 void OrtDetector::unload() {
     if (api_ != nullptr) {
         if (session_ != nullptr) {
@@ -81,17 +126,30 @@ void OrtDetector::unload() {
     api_ = nullptr;
     onNpu_ = false;
     loaded_ = false;
+    // Cleared here rather than in `load`, so a reason from a previous model never outlives it: the readout shows this
+    // string, and a stale one would blame the wrong cause.
+    npuUnavailableReason_.clear();
 }
 
 bool OrtDetector::configureQnn() {
     const std::string dir = nativeLibraryDir();
     if (dir.empty()) {
-        LOGW("The app's native library directory could not be worked out, so the NPU cannot be reached");
+        npuUnavailableReason_ = "the app's native library directory could not be worked out";
+        LOGW("%s, so the NPU cannot be reached", npuUnavailableReason_.c_str());
         return false;
     }
     const std::string backend = dir + "/" + kQnnBackendLibrary;
     if (!fileExists(backend)) {
-        LOGW("No QAIRT backend at %s, so the model will run on the CPU", backend.c_str());
+        npuUnavailableReason_ = "no QAIRT backend at " + backend;
+        LOGW("%s, so the model will run on the CPU", npuUnavailableReason_.c_str());
+        return false;
+    }
+    // The prepare library compiles the graph for the DSP. Without it every operation fails to validate, which is worth
+    // catching here rather than letting it turn into "the provider accepted no nodes" further down.
+    const std::string prepare = dir + "/libQnnHtpPrepare.so";
+    if (!fileExists(prepare)) {
+        npuUnavailableReason_ = "no QNN graph compiler at " + prepare;
+        LOGW("%s, so the model will run on the CPU", npuUnavailableReason_.c_str());
         return false;
     }
     // The DSP-side skeleton is not linked into the app and cannot be: it is a 32-bit Hexagon library that FastRPC
@@ -154,6 +212,7 @@ bool OrtDetector::createSession(const std::string& modelPath, bool useNpu) {
             configured = false;
         } else {
             backend = nativeLibraryDir() + "/" + kQnnBackendLibrary;
+            npuUnavailableReason_.clear();
             const QnnOption qnn[] = {
                 {"backend_path", backend.c_str()},
                 {"htp_arch", "75"},
@@ -184,10 +243,17 @@ bool OrtDetector::createSession(const std::string& modelPath, bool useNpu) {
         api_->ReleaseSessionOptions(options);
         if (status != nullptr) {
             LOGE("The model could not be opened: %s", api_->GetErrorMessage(status));
+            if (useNpu) {
+                // The provider was added, so the failure can be its doing: record it, and let the caller retry on the
+                // CPU rather than reporting a model that could not be read at all.
+                npuUnavailableReason_ = api_->GetErrorMessage(status);
+            }
             api_->ReleaseStatus(status);
             session_ = nullptr;
+            onNpu_ = false;
             return false;
         }
+        // The provider was added, but that is not proof it will be used: `load` confirms by timing once the session can run.
         onNpu_ = useNpu;
     } else {
         api_->ReleaseSessionOptions(options);
@@ -316,14 +382,21 @@ bool OrtDetector::load(const ModelFiles& files, const ModelProfile& profile) {
         return false;
     }
     // The NPU first: that is the whole reason this format exists. A build without QAIRT beside it, or a phone whose
-    // DSP rejects the graph, still runs — on the CPU — and says so.
+    // DSP rejects the graph, still runs — on the CPU — and says so through npuUnavailableReason().
+    //
+    // Two ways this can end on the CPU, and they need different handling:
+    //   * the provider never got added (QAIRT missing/too old) — createSession returns false and there is no session;
+    //   * the provider was added but its backend failed, and ONNX Runtime quietly left every node to the CPU — the
+    //     session exists and works, and rebuilding it without QNN would only be slower to reach the same place.
     bool onNpu = createSession(files.modelPath, true);
-    if (!onNpu) {
+    if (!onNpu && session_ == nullptr) {
         LOGW("The model will run on the CPU; the NPU was not available");
         if (!createSession(files.modelPath, false)) {
             unload();
             return false;
         }
+    } else if (!onNpu) {
+        LOGW("The model will run on the CPU; %s", npuUnavailableReason_.c_str());
     }
     if (!readInput() || !readOutput()) {
         unload();
@@ -340,13 +413,22 @@ bool OrtDetector::load(const ModelFiles& files, const ModelProfile& profile) {
         unload();
         return false;
     }
+    // The probe run doubles as the measurement that says whether the QNN provider actually took the graph: a session
+    // that only accepted the provider's name still runs the model on the CPU, and would otherwise be reported as an
+    // NPU one. `onNpu_` is settled from that timing, not from the provider having been asked for.
+    //
+    // It has to happen *after* `learnOutput`, because the timing runs overwrite slot 0 — the probe's answer is the only
+    // sample the decoder is taught from, and it cannot be re-taken once the picture has been replaced.
     if (!learnOutput(slots_[0].answer.data(), rows_, cols_, size, profile)) {
         LOGE("The model did not produce a readable detection tensor");
         unload();
         return false;
     }
+    if (onNpu_ && !confirmNpuByTiming()) {
+        LOGW("The model stays on the CPU: %s", npuUnavailableReason_.c_str());
+    }
     loaded_ = true;
-    LOGI("ONNX Runtime loaded the model for the %s", onNpu ? "NPU" : "CPU");
+    LOGI("ONNX Runtime loaded the model for the %s", onNpu_ ? "NPU" : "CPU");
     return true;
 }
 

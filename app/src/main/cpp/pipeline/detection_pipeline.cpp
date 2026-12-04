@@ -595,6 +595,9 @@ void DetectionPipeline::run() {
     } else {
         detector_->chooseBackend([this] { return !running_.load(std::memory_order_acquire); });
         backend_.store(detector_->backendName(), std::memory_order_relaxed);
+        // Stored once here, beside the backend: the note is a fixed property of the session, not something that changes
+        // frame to frame, and the string it points at lives as long as the detector does.
+        backendNote_.store(detector_->backendNote(), std::memory_order_relaxed);
     }
 
     // The network gets a thread of its own, so the CPU can prepare the next frame and decode the last one while it
@@ -797,6 +800,7 @@ DetectionPipeline::Stats DetectionPipeline::stats() const {
     stats.detectionsPerSecond = idle ? 0.0f : detectionsPerSecond_.load(std::memory_order_relaxed);
     stats.replacedFrames = capture_.mailbox().overwrittenCount();
     stats.backend = backend_.load(std::memory_order_relaxed);
+    stats.backendNote = backendNote_.load(std::memory_order_relaxed);
     return stats;
 }
 

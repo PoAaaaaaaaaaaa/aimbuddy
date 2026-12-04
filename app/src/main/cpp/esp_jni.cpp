@@ -405,7 +405,7 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_canReadModelFiles(JNIE
     return readable ? JNI_TRUE : JNI_FALSE;
 }
 
-/** @brief Whether the player has chosen to find targets by a colour, which needs no model. */
+/** True when the player has chosen to find targets by a colour, which needs no model. */
 JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_usesColourDetection(JNIEnv* /* env */, jclass /* clazz */) {
     return g_settingsStore.get().detector == 1 ? JNI_TRUE : JNI_FALSE;
 }

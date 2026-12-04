@@ -104,6 +104,48 @@
 导致 ORT 内部直接 `SIGABRT`。现在只释放 `OrtTypeInfo`，`GetTensorTypeAndShape` 返回的那个才单独释放。
 （这个 bug 只有真跑起来才会暴露，静态检查发现不了。）
 
+### 修掉的第二个 bug：静默回退被谎报成 NPU
+
+**这是最危险的一个**：它不报错，只是慢 20 倍，而读数还显示 "NPU (QNN)"。
+
+原因：`AppendExecutionProvider` 只负责注册。当 QNN 后端启动失败（QAIRT 太旧 / DSP 拒绝该图）时，
+`CreateSession` **仍然成功返回**，ORT 把所有节点静默留给 CPU：
+
+```
+[E] qnn_execution_provider.cc:1046 GetCapability  QNN SetupBackend failed
+    Unable to find a valid interface for libQnnHtp.so
+```
+
+而旧代码把 `onNpu_ = true` 建立在"provider 被注册过"之上，于是用了 `/vendor/lib64`（2.21）的机器会：
+报告 `NPU (QNN)`，实际 64 ms/帧。
+
+**修法**：C API 没有 `SessionGetProviders`（那是 C++/Java 的），所以改用唯一不会说谎的裁判——时钟。
+
+```cpp
+bool OrtDetector::confirmNpuByTiming() {
+    // 跑 3 次取最快（首次含 DSP finalize）
+    // 阈值 5 ms：本模型 NPU ≈ 0.86 ms，CPU ≈ 60 ms，中间没有落点
+    if (best > kMaxNpuMs) { npuUnavailableReason_ = "..."; onNpu_ = false; return false; }
+}
+```
+
+配套：
+- `onNpu_` 只在计时通过后置位；`load()` 里放在 `learnOutput` **之后**（计时会覆写 slot 0 的探针结果）。
+- 新增 `Detector::backendNote()`，pipeline 存进 `Stats::backendNote`，ImGui 的 Info 页显示。
+- `configureQnn()` 前置检查 `libQnnHtpPrepare.so`，缺了就不注册 QNN，避免污染 backend manager。
+- `unload()` / `unloadModel()` 都清空 note，避免切换模型后残留旧原因。
+
+**修复前后实测对比**：
+
+| 场景 | 修复前 | 修复后 | 原因文本 |
+|---|---|---|---|
+| QAIRT 2.46 齐备 | `NPU (QNN)` 0.86 ms | `NPU (QNN)` 0.86 ms | （空） |
+| **vendor 2.21** | **`NPU (QNN)` 64 ms（谎报）** | **`CPU (ORT)` 60 ms** | `the DSP accepted no part of the graph (59.0 ms a frame)` |
+| 缺 `libQnnHtp.so` | `CPU (ORT)` | `CPU (ORT)` | `no QAIRT backend at <path>` |
+| 缺 `libQnnHtpPrepare.so` | `CPU (ORT)` | `CPU (ORT)` | `no QNN graph compiler at <path>` |
+
+连续 3 次运行：0.864 / 0.862 / 0.860 ms，稳定。
+
 ---
 
 ## 六、怎么跑 / 怎么瘦身

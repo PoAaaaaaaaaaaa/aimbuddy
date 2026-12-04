@@ -43,6 +43,8 @@ public:
     bool infer(int slot) override;
     bool decode(int slot, DetectionBatch& batch) override;
     const char* backendName() const override { return onNpu_ ? "NPU (QNN)" : "CPU (ORT)"; }
+    /// Why the model is on the CPU, when it is; empty while the NPU runs it.
+    const char* backendNote() const override { return npuUnavailableReason_.c_str(); }
 
 private:
     /// Frees everything but the runtime, which lives for the process.
@@ -57,6 +59,8 @@ private:
     bool configureQnn();
     /// Runs `slot`'s prepared picture through the session and keeps the answer.
     bool run(int slot);
+    /// Sets `onNpu_` from what the session actually did; see the definition for why the clock is the only witness.
+    bool confirmNpuByTiming();
 
     const OrtApi* api_ = nullptr;
     OrtEnv* env_ = nullptr;
@@ -66,6 +70,8 @@ private:
     char* inputName_ = nullptr;
     char* outputName_ = nullptr;
     bool onNpu_ = false;
+    /// Why the NPU was not used: set when it was skipped or refused, empty while it is in use.
+    std::string npuUnavailableReason_;
     int rows_ = 0;   ///< Rows of the answer: 6 for a two class export with boxes first.
     int cols_ = 0;   ///< Columns of the answer: the number of anchors, 3024 at 384 px.
     InputWriter inputWriter_;

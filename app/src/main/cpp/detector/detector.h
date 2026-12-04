@@ -124,6 +124,15 @@ public:
     /// What runs the network, for the readout. It starts with "GPU" when a graphics processor does.
     virtual const char* backendName() const = 0;
 
+    /**
+     * Why the network is not on the fastest processor it could have used, in a form fit for a readout; empty when it is.
+     *
+     * Only the ONNX format has anything to say here: its NPU either takes the graph or leaves it to the CPU, and a
+     * player looking at a slow run deserves to know which of those happened and why. The other formats choose their
+     * processor by timing it, so there is nothing hidden to report — they answer with an empty string.
+     */
+    virtual const char* backendNote() const { return ""; }
+
     bool isLoaded() const { return loaded_; }
 
     /// Width and height of the network input, in pixels.
