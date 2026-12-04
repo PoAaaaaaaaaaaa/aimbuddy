@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "../settings.h"
@@ -46,6 +47,10 @@ struct QnnOption {
 };
 
 constexpr const char* kFp16Key = "enable_htp_fp16_precision";
+
+/// The SoC id the QNN provider is told about, and the HTP generation that goes with it.
+constexpr const char* kSocModelKey = "soc_model";
+constexpr const char* kHtpArchKey = "htp_arch";
 
 /// Reports a status from a call whose failure is not fatal on its own: the next call says whether the session works.
 void noteIfFailed(const OrtApi& api, OrtStatus* status, const char* what) {
@@ -113,12 +118,55 @@ const char* dspChannelState() {
     // loader this process hands it to, which is the difference between a QAIRT that is misplaced and one that is
     // present but unreachable.
     const std::string skeleton = nativeLibraryDir() + "/libQnnHtpV75Skel.so";
-    const bool readable = fileExists(skeleton);
-    state += readable ? "; skel readable" : "; skel UNREADABLE at ";
-    if (!readable) {
+    if (fileExists(skeleton)) {
+        state += "; skel readable";
+    } else if (nativeLibraryDir().empty()) {
+        state += "; native library dir unknown";
+    } else {
+        // "present but unreadable" and "absent" are different faults with different fixes; conflating them sends
+        // whoever reads this after the wrong thing.
+        state += access(skeleton.c_str(), F_OK) == 0 ? "; skel present but UNREADABLE at " : "; skel MISSING at ";
         state += skeleton;
     }
     return state.c_str();
+}
+
+/**
+ * The SoC id QNN must be told, read off the device rather than assumed.
+ *
+ * `soc_model` is not a family number: it is the value the kernel publishes in `/sys/devices/soc0/soc_id`, and the
+ * provider passes it straight to the DSP so the skeleton can pick a kernel set for this exact part. Getting it wrong
+ * is silent from the outside — the backend loads, the graph compiles for a device that is not there, and every node
+ * fails to validate, which surfaces at the far end as "the DSP accepted no part of the graph" and a CPU fallback.
+ *
+ * That was the state of this file: 57 was hard-coded, and this phone reports 577 (SM8650, Pineapple). The two differ
+ * by a digit, which is exactly why it survived so long.
+ *
+ * 0 when the id cannot be read; the provider then detects the SoC itself, which is better than a wrong number.
+ */
+int deviceSocModel() {
+    for (const char* path : {"/sys/devices/soc0/soc_id", "/sys/devices/system/soc/soc0/id"}) {
+        const std::string text = readFirstLine(path);
+        if (text.empty()) {
+            continue;
+        }
+        // Strict about the value itself, lenient about the whitespace around it: a partial parse of a value this
+        // consequential is worse than no value at all, but a trailing space is not a different number.
+        char* end = nullptr;
+        const char* begin = text.c_str();
+        while (*begin == ' ' || *begin == '\t') {
+            ++begin;
+        }
+        const long id = std::strtol(begin, &end, 10);
+        while (end != nullptr && (*end == ' ' || *end == '\t')) {
+            ++end;
+        }
+        if (end != nullptr && *end == '\0' && end != begin && id > 0 && id <= 0xFFFF) {
+            return static_cast<int>(id);
+        }
+        LOGW("%s held %s, which is not a SoC id", path, text.c_str());
+    }
+    return 0;
 }
 
 }  // namespace
@@ -249,11 +297,19 @@ bool OrtDetector::configureQnn() {
         return false;
     }
     // The DSP-side skeleton is not linked into the app and cannot be: it is a 32-bit Hexagon library that FastRPC
-    // pushes to the DSP. It is looked for along ADSP_LIBRARY_PATH, which by default has the vendor's too-old copy of
-    // QAIRT on it — this puts the app's copy first, and keeps the vendor paths as a fallback for the audio/adsprpc
-    // libraries that must still come from there.
-    const std::string adsp = dir + ";/vendor/lib64;/vendor/lib/rfsa/adsp";
-    setenv("ADSP_LIBRARY_PATH", adsp.c_str(), 1);
+    // pushes to the DSP. It is looked for along ADSP_LIBRARY_PATH.
+    //
+    // Only the app's directory goes on that path — deliberately not the vendor's. The vendor copy is v2.21 while the
+    // app ships v2.46, and FastRPC resolves the *first* match along the path: listing `/vendor/lib/rfsa/adsp` after
+    // the app's directory still does not protect against that, because the search is by directory, not by first-hit
+    // overall, and a name present in both is resolved from the earlier directory only if it is *also* the one the
+    // loader wants. Keeping the vendor tree off the path makes the version question impossible rather than unlikely.
+    //
+    // The libraries that genuinely must come from the vendor (libadsprpc, the audio skels) are not loaded through
+    // ADSP_LIBRARY_PATH at all — they are linked dependencies resolved by the dynamic linker — so dropping the vendor
+    // directories here costs nothing.
+    setenv("ADSP_LIBRARY_PATH", dir.c_str(), 1);
+    LOGI("ADSP_LIBRARY_PATH=%s", dir.c_str());
     return true;
 }
 
@@ -309,22 +365,39 @@ bool OrtDetector::createSession(const std::string& modelPath, bool useNpu) {
         } else {
             backend = nativeLibraryDir() + "/" + kQnnBackendLibrary;
             npuUnavailableReason_.clear();
+            // The SoC id, read off this device. A wrong one does not fail loudly here: it makes every node fail to
+            // validate on the DSP, which is reported at the far end as "the DSP accepted no part of the graph".
+            const int soc = deviceSocModel();
+            const std::string socText = soc > 0 ? std::to_string(soc) : std::string();
+            if (soc > 0) {
+                LOGI("Telling QNN the SoC is %d, as %s reports", soc, "/sys/devices/soc0/soc_id");
+            } else {
+                // Better to let the provider look it up than to hand it a number from another phone.
+                LOGW("The SoC id could not be read, so QNN will detect it");
+            }
             const QnnOption qnn[] = {
                 {"backend_path", backend.c_str()},
                 {"htp_arch", "75"},
-                {"soc_model", "57"},
+                {kSocModelKey, socText.c_str()},
                 {kFp16Key, "0"},
                 // Let the provider pick the fastest layout for the DSP, once, at the cost of a slower first session.
                 {"htp_graph_finalization_optimization_mode", "3"},
                 {"htp_performance_mode", "burst"},
             };
+            // 5 of the 6, or 6: `soc_model` is omitted rather than sent empty when it could not be read.
+            const int optionCount = soc > 0 ? 6 : 5;
             const char* keys[6] = {};
             const char* values[6] = {};
+            int written = 0;
             for (int i = 0; i < 6; ++i) {
-                keys[i] = qnn[i].key;
-                values[i] = qnn[i].value;
+                if (qnn[i].key == kSocModelKey && soc <= 0) {
+                    continue;
+                }
+                keys[written] = qnn[i].key;
+                values[written] = qnn[i].value;
+                ++written;
             }
-            status = api_->SessionOptionsAppendExecutionProvider(options, "QNN", keys, values, 6);
+            status = api_->SessionOptionsAppendExecutionProvider(options, "QNN", keys, values, optionCount);
             if (status != nullptr) {
                 // The commonest reason on this hardware is a QAIRT older than the provider accepts, which it reports
                 // as "Unable to find a valid interface". Falling back to the CPU is better than refusing to start.

@@ -173,6 +173,58 @@ bool OrtDetector::confirmNpuByTiming() {
 
 旧版在第二行必然误判成 CPU。
 
+### 修掉的第四个 bug：`soc_model` 写成了 57，而这台机器是 577
+
+这是本轮探测确认的**真实根因**，也是此前三次修复之后仍然报
+`the DSP accepted no part of the graph` 的原因。
+
+**证据链**（均在本机实测）：
+
+| 检查项 | 实测值 | 说明 |
+|---|---|---|
+| `/sys/devices/soc0/soc_id` | `577` | SM8650 / PINEAPPLEP / chip_family `0x8a` |
+| `ro.soc.model` | `SM8650` | 骁龙 8 Gen 3，HTP 为 V75 |
+| `htp_arch` 硬编码 | `75` | ✅ 正确 |
+| `soc_model` 硬编码 | **`57`** | ❌ 少了末位 |
+| 已装 QAIRT | `v2.46.0.260424121129` | ✅ 完整，`libQnnHtpV75Skel.so` 等 6 个库齐全 |
+| vendor QAIRT | `v2.21.0.240401120655` | 太旧，只能当干扰源 |
+| CDSP | `remoteproc3` / `cdsp.mdt` / `running` | ✅ DSP 本身是活的 |
+
+**为什么症状长这样**：`soc_model` 不是"芯片系列号"，而是内核发布在 `soc_id` 里的那个整数，
+provider 会把它原样交给 DSP，让 skel 选择**这一颗**芯片的内核集合。给错了不会报错——
+backend 照常加载、图照常编译，只是为一个不存在的设备编译，于是每个 node 都 validate 失败。
+这恰好就是 `accepted no part of the graph` 的字面意思。
+
+**修法**：不再假设，改为从设备读。
+
+```cpp
+int deviceSocModel() {
+    // /sys/devices/soc0/soc_id，回退 /sys/devices/system/soc/soc0/id
+    // 严格解析：值本身不许有尾巴，但前后的空白忽略
+    // 读不到返回 0 —— 让 provider 自己探测，胜过塞一个别人的号码
+}
+```
+
+配套两处：
+
+1. **`ADSP_LIBRARY_PATH` 只放 app 目录**，去掉 `/vendor/lib64`、`/vendor/lib/rfsa/adsp` 等回退路径。
+   原来那样写是把 v2.46 放前面、v2.21 放后面，但 FastRPC 是按目录顺序解析的，
+   只要名字两边都有就仍有被 v2.21 抢走的机会。把 vendor 目录整个移出路径，
+   版本问题从"不太可能发生"变成"不可能发生"。真正必须来自 vendor 的库
+   （`libadsprpc` 等）是动态链接依赖，不走这条环境变量，所以不损失什么。
+2. **读不到 SoC 时省略该选项**，而不是发一个空字符串——空值会被 provider 当成非法型号。
+
+**顺带修的诊断 bug**：`dspChannelState()` 里 `fileExists()` 用的是 `stat()+S_ISREG`，
+在 Android 上路径链里有不可读目录时整个 `stat` 就失败，于是"文件在但读不到"和"文件不在"
+被混成一句 UNREADABLE。对一个专门用来区分故障原因的函数来说，这正好把信息抹掉了。
+现在用 `access(F_OK)` 分开报 `MISSING` 和 `present but UNREADABLE`。
+
+**另外记一笔**：`com.aimbuddy.debug` 进程实测被 SELinux 挡了两次——
+`avc: denied { read } ... name="remoteproc"` 和 `name="sku"`。
+所以 app 侧看到的 `cdsp state unknown` 有可能是权限造成的假象，不能单独当作"DSP 挂了"的证据。
+`remoteproc` 那个路径（`u:object_r:vendor_sysfs_ssr:s0`）没有给 `untrusted_app` 放行，
+这次没有去改 `sepolicy`——按上面的证据链，DSP 侧本身是健康的，改它没有必要。
+
 ---
 
 ## 六、怎么跑 / 怎么瘦身
