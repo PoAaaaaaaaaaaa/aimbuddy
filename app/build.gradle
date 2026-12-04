@@ -418,11 +418,19 @@ tasks.register("useNdkLibomp") {
     }
 }
 
-// The unpacked LiteRT tree is produced by `unpackLiteRt`, which `preBuild` already depends on. This runs after it and
-// before the jniLibs merge that reads that tree.
+// The unpacked LiteRT tree is produced by `unpackLiteRt`. `mustRunAfter` was not enough — the task ran first and found
+// nothing to overwrite — so this depends on it outright, and everything that reads the tree depends on this.
 tasks.named("useNdkLibomp").configure {
-    mustRunAfter unpackLiteRt
+    dependsOn unpackLiteRt
+    inputs.file(file("src/main/jniLibs/arm64-v8a/libomp.so"))
+    outputs.upToDateWhen { false }
 }
 tasks.matching { it.name == "preBuild" }.configureEach {
     dependsOn "useNdkLibomp"
+}
+// The jniLibs merge reads the unpacked tree, so it must see the overwritten copy.
+tasks.configureEach { task ->
+    if (task.name.startsWith("merge") && task.name.contains("JniLibFolders")) {
+        task.dependsOn "useNdkLibomp"
+    }
 }
