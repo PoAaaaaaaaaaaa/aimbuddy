@@ -218,6 +218,10 @@ android {
     sourceSets {
         main {
             assets.srcDirs = ['src/main/assets']
+            // LiteRT's native libraries. Its libomp.so is a different build from the NDK's (940,600 bytes in the
+            // current release against 1,205,616) and ncnn's int8 kernels were compiled against the NDK's, so
+            // packaging LiteRT's faults on the first int8 convolution — the SIGSEGV in `load_model`. It is dropped in
+            // the packaging block below and the NDK's is supplied from src/main/jniLibs/arm64-v8a/ instead.
             jniLibs.srcDir new File(liteRtDir, 'jni')
         }
     }
@@ -249,9 +253,10 @@ android {
             // packaged copy has to be the one libncnn.a was compiled against. Packaging LiteRT's is what made every
             // int8 convolution call into a mismatched runtime and fault — the SIGSEGV in `load_model` on the device.
             //
-            // The NDK's own is vendored at src/main/jniLibs/arm64-v8a/libomp.so, which takes precedence over the copy
-            // LiteRT contributes through the jniLibs source directory. `ensureNdkLibomp` below checks the size in the
-            // built APK, so a future dependency change cannot quietly put LiteRT's back.
+            // The libomp.so that ships must be the NDK's. Which source wins this merge is not something `pickFirsts`
+            // settles — LiteRT's copy kept winning whatever the order — so the LiteRT copy is overwritten with the
+            // NDK's before the merge runs; see `useNdkLibomp` at the end of this file. `ensureNdkLibomp` then checks
+            // the size in the built APK, so a future LiteRT release cannot quietly put its own back.
             pickFirsts += ['**/libomp.so']
         }
         resources {
@@ -375,4 +380,49 @@ tasks.register("ensureNdkLibomp") {
             logger.lifecycle("ensureNdkLibomp: ${name} is ${size} bytes — the NDK's, ok")
         }
     }
+}
+
+// =============================================================================
+// Makes the libomp.so that ships the NDK's own.
+//
+// Two builds of it reach this project: the NDK's (1,205,616 bytes) and LiteRT's (975,976 in one release, 940,600 in
+// the next). ncnn's int8 convolution kernels call the OpenMP runtime directly, so the one in the APK has to be the one
+// `libncnn.a` was compiled against — with LiteRT's, the first int8 convolution calls into a runtime whose internal
+// layout does not match and faults. On a device that is a SIGSEGV inside `load_model`, and it does not happen on a
+// host because a host build links the NDK's archive.
+//
+// `pickFirsts` did not settle which copy wins, so this overwrites LiteRT's unpacked copy with the vendored NDK one
+// before the merge. The vendored file is at src/main/jniLibs/arm64-v8a/libomp.so and is the source of truth.
+// =============================================================================
+tasks.register("useNdkLibomp") {
+    description = "Overwrites LiteRT's unpacked libomp.so with the NDK's"
+    def vendored = file("src/main/jniLibs/arm64-v8a/libomp.so")
+    def liteRtRoot = layout.buildDirectory.dir("litert")
+    doLast {
+        if (!vendored.exists()) {
+            throw new GradleException("The NDK's libomp.so is missing from ${vendored}")
+        }
+        def targets = fileTree(liteRtRoot.get().asFile) { include "**/jni/arm64-v8a/libomp.so" }.files
+        targets.each { target ->
+            if (target.length() != vendored.length()) {
+                copy { from vendored; into target.parentFile }
+                logger.lifecycle("useNdkLibomp: replaced ${target} (${target.length()} bytes) with the NDK's " +
+                                 "(${vendored.length()} bytes)")
+            } else {
+                logger.lifecycle("useNdkLibomp: ${target} is already the NDK's")
+            }
+        }
+        if (targets.isEmpty()) {
+            logger.lifecycle("useNdkLibomp: LiteRT is not unpacked yet; nothing to overwrite")
+        }
+    }
+}
+
+// The unpacked LiteRT tree is produced by `unpackLiteRt`, which `preBuild` already depends on. This runs after it and
+// before the jniLibs merge that reads that tree.
+tasks.named("useNdkLibomp").configure {
+    mustRunAfter unpackLiteRt
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn "useNdkLibomp"
 }
