@@ -244,6 +244,10 @@ android {
             // Shizuku or root must be able to execute, and only a file on disk can be executed.
             useLegacyPackaging = true
             pickFirsts += ['**/libc++_shared.so']
+            // The QNN skeleton is a 32-bit Hexagon library that FastRPC pushes to the DSP; the linker never sees
+            // it. Stripping it with the app's toolchain is at best pointless and at worst destructive, so it is
+            // packaged exactly as Qualcomm built it.
+            keepDebugSymbols += ['**/libQnnHtpV75Skel.so']
         }
         resources {
             // Strip unnecessary resource files from the APK

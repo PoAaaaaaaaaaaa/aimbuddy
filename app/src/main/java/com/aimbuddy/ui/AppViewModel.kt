@@ -557,6 +557,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             return false
         }
+        if (fileName.endsWith(ONNX_SUFFIX, ignoreCase = true)) {
+            val name = fileName.dropLast(ONNX_SUFFIX.length).ifBlank { "model" }
+            importModel(name, listOf(uri), listOf("onnx"), R.string.models_import_unreadable_onnx) { files ->
+                ModelFiles.Onnx(files[0].absolutePath)
+            }
+            return false
+        }
         pendingParam = uri
         pendingName = fileName.substringBeforeLast('.', "model")
         return true
@@ -680,5 +687,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         const val SAVE_DELAY_MS = 400L
         const val PROGRESS_INTERVAL_MS = 250L
         const val TFLITE_SUFFIX = ".tflite"
+        const val ONNX_SUFFIX = ".onnx"
     }
 }

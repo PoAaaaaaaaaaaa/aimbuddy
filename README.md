@@ -565,11 +565,19 @@ Releases before 0.3.5-beta.1 cannot update themselves, so install that one by ha
 You need JDK 17, the Android SDK 35 with build tools 36, NDK 29.0.13113456 and CMake 3.22.1.
 
 ```sh
+sh scripts/fetch-vendor-libs.sh         # once per checkout, see below
 ./gradlew assembleDebug                 # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew testDebugUnitTest             # Kotlin tests
 sh app/src/test/native/run.sh           # C++ core tests, with a C++17 compiler on the path
 sh app/src/test/native/bench/run.sh     # the benchmarks above
 ```
+
+`libQnnHtpPrepare.so` is 86 MB, which is larger than a file GitHub will store in the tree, so it is
+kept gzipped on the `vendor-libs-qnn-2.46` release and `scripts/fetch-vendor-libs.sh` unpacks it into
+`app/src/main/jniLibs/arm64-v8a/` and checks it against its SHA-256. Without it the app still builds
+and still detects, but every QNN operator fails validation at run time and the detector falls back to
+the CPU execution provider, which is roughly twenty times slower. The other native libraries the app
+loads at run time, ONNX Runtime and the rest of QAIRT 2.46, are small enough to be committed.
 
 - `app/src/test/native` holds C++ tests of the parts that perform no input or output: the tracker, camera motion, the touch merger, the detector's decoding, the colour finder, the menu's drag scroller, the overlay's fingerprint and the settings. The aim controller is run against a simulated game with a known camera gain and delay, and has to settle for gains and delays it was not told.
 - `app/src/test/java` holds Kotlin tests of the update logic, the model store (downloads, cancelling, failures), the touch access checks and the thermal limits.

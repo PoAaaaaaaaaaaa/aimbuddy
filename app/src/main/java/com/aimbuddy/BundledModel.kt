@@ -44,6 +44,17 @@ data class BundledModel(
 
     fun paramFile(): BundledFile = files.first { it.fileName.endsWith(".param") }
     fun binFile(): BundledFile = files.first { it.fileName.endsWith(".bin") }
+
+    /**
+     * The file the detector opens: the `.param` of an NCNN pair, or the one `.onnx` / `.tflite` file of a format that
+     * keeps its weights inside it.
+     */
+    fun modelFile(): BundledFile = files.first {
+        it.fileName.endsWith(".param") || it.fileName.endsWith(".onnx") || it.fileName.endsWith(".tflite")
+    }
+
+    /** The weights of an NCNN pair; null for a format that holds them in [modelFile]. */
+    fun weightsFile(): BundledFile? = files.firstOrNull { it.fileName.endsWith(".bin") }
 }
 
 /**
@@ -59,6 +70,16 @@ object BundledModels {
     /**
      * The models this build carries.
      *
+     * `robot-range-v11` is the model this build ships, and the first one that runs on the NPU. It is the same kind of
+     * graph as V10 — `yolov8n` at 384 px, two classes, 3024 anchors, so the same `(6, 3024)` answer the decoder already
+     * reads — exported to ONNX rather than NCNN, because ONNX Runtime's QNN provider is what compiles a graph for the
+     * Hexagon DSP. About 0.9 ms a frame there against 22 ms on the CPU, which is the whole reason for the change.
+     *
+     * The paragraphs below describe V10, which this build retires. They are kept because they are why the classes are
+     * what they are: V10 keys on the rim the game draws rather than on appearance, and V11 was trained on that same
+     * data with the same two classes.
+     *
+
      * `robot-range-v10` is the model this build ships. Same graph as V7 — the same 320 layers, the same 3024 anchors
      * and the same two classes, so the same decoding — with new weights and a different `.param`, and it is the first
      * of these built from a `s`-scale backbone rather than an `n`-scale one.
@@ -88,25 +109,23 @@ object BundledModels {
      */
     val all: List<BundledModel> = listOf(
         BundledModel(
-            id = "robot-range-v10",
-            title = "Robot Range V10",
-            description = "Tells enemies from teammates by the rim the game draws: red or orange means an enemy, cyan or no rim means a teammate. Class 0 is an enemy to track, class 1 a teammate to leave alone.",
+            id = "robot-range-v11",
+            title = "Robot Range V11",
+            description = "yolov8n at 384 px, run on the NPU. Class 0 is an enemy to track; class 1 is a teammate the model was taught to leave alone.",
             author = "PoA",
-            version = 10,
+            version = 11,
             inputSize = 384,
-            // Both classes are bodies: class 0 is an enemy, class 1 is a teammate. A teammate is *not* an ignored
-            // class here — it is a body the tracker keeps, and the layer that decides which of the two to aim at is
-            // the colour of the rim the game draws, not the class index. Marking it `ignore` instead would make the
-            // decoder drop it with `coveredByIgnored`, which is the right thing for a model whose second class means
-            // "this is the player's own character" and the wrong thing for this one.
-            roles = listOf("body", "body"),
+            // Class 1 is an ignored class here, unlike V10: V11 was trained to put teammates in a class of their own,
+            // so the decoder can drop them without a colour rule. Note what that also does — `coveredByIgnored` drops
+            // a body box that a surer ignored box sits on, so a teammate standing in front of an enemy hides that
+            // enemy. That is the intended reading of "a teammate is in the way", not a bug, but it is worth knowing
+            // before wondering where a detection went.
+            roles = listOf("body", "ignore"),
             files = listOf(
-                BundledFile("models/robot-range-v10/model.param", "model.param", 23609L,
-                    "4156d53a8be2e5756714f08f16af3e06bd50ef31183123361270b33f963e94ad"),
-                BundledFile("models/robot-range-v10/model.bin", "model.bin", 9620448L,
-                    "673aae95f6a1e685874253010acc35b0cd0bb4782b40b664465b9b8581cf1591"),
-                BundledFile("models/robot-range-v10/model.json", "model.json", 341L,
-                    "9fbdaacab56088db65f009c2cb6002a894800de3b64b7df9887a75b1ebc40979"),
+                BundledFile("models/robot-range-v11/model.onnx", "model.onnx", 12651365L,
+                    "9fbb6de35c0e963c520a390383ec6bfefaf31009627e9b4463110d63acaaf097"),
+                BundledFile("models/robot-range-v11/model.json", "model.json", 320L,
+                    "471f4546c553d3e0e97f2f27913acbcc8c08204f5eedd447992567e0ef1760bf"),
             ),
         ),
     )
@@ -117,7 +136,7 @@ object BundledModels {
      */
     private val retired: List<String> = listOf(
         "robot-range-384", "robot-range-v2", "robot-range-v4", "robot-range-v5", "robot-range-v6",
-        "robot-range-v7",
+        "robot-range-v7", "robot-range-v10",
     )
 
     private const val PREFS_NAME = "aimbuddy_bundled"
@@ -304,6 +323,20 @@ object BundledModels {
     }
 
     /**
+     * The files of `model` as the detector sees them, or null when what is on disk is not a model this build knows.
+     * A `.onnx` or `.tflite` file stands alone; an NCNN pair needs both of its halves.
+     */
+    private fun modelFilesIn(dir: File, model: BundledModel): ModelFiles? {
+        val main = model.modelFile()
+        val mainPath = File(dir, main.fileName).path
+        return when {
+            main.fileName.endsWith(".onnx", ignoreCase = true) -> ModelFiles.Onnx(mainPath)
+            main.fileName.endsWith(".tflite", ignoreCase = true) -> ModelFiles.Tflite(mainPath)
+            else -> model.weightsFile()?.let { ModelFiles.Ncnn(mainPath, File(dir, it.fileName).path) }
+        }
+    }
+
+    /**
      * Puts the released model on the catalog, or brings an entry that is already there up to this build's version.
      *
      * The entry is made active only when nothing else can be used: a player who chose a downloaded model keeps it,
@@ -311,10 +344,7 @@ object BundledModels {
      */
     private fun register(context: Context, catalog: ModelCatalog, model: BundledModel): Boolean {
         val dir = File(context.filesDir, "models/${model.id}")
-        val files = ModelFiles.Ncnn(
-            File(dir, model.paramFile().fileName).path,
-            File(dir, model.binFile().fileName).path,
-        )
+        val files = modelFilesIn(dir, model) ?: return false
         if (!files.paths.all { File(it).isFile }) {
             return false
         }

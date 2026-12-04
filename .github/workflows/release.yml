@@ -170,6 +170,11 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      # libQnnHtpPrepare.so is 86 MB, which is larger than a git blob may be, so it is not in
+      # the tree: it lives gzipped on the vendor-libs-qnn-2.46 release and is unpacked here.
+      - name: Fetch the prebuilt QNN libraries that are not in the tree
+        run: bash scripts/fetch-vendor-libs.sh
+
       # The release keystore is mandatory. Android keys an installed app on
       # (applicationId, signing certificate), so every AimBuddy release has to be
       # signed with the SAME certificate, otherwise users get "package conflicts

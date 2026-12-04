@@ -1,0 +1,83 @@
+#ifndef AIMBUDDY_DETECTOR_ORT_DETECTOR_H
+#define AIMBUDDY_DETECTOR_ORT_DETECTOR_H
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "../core/model_tensors.h"
+#include "../ort/onnxruntime_c_api.h"
+#include "detector.h"
+
+namespace aimbuddy {
+
+/**
+ * Runs a `.onnx` export of a YOLO-style detector on ONNX Runtime, on the phone's NPU.
+ *
+ * The point of this format is the Hexagon tensor processor: a `yolov8n` at 384 px takes about 0.9 ms there against
+ * 22 ms on the CPU, which is why the model is exported to ONNX at all. ONNX Runtime's QNN execution provider compiles
+ * the graph on the DSP the first time a session is made (about 0.7 s) and then hands back one fused node per frame.
+ *
+ * Whether that actually happens is not something to assume: the provider silently falls back to the CPU when it
+ * cannot start, which turns a 0.9 ms model into a 22 ms one with no error anywhere. So [load] asks for the QNN
+ * provider first and reports which one it got through [backendName], and a build whose QAIRT libraries are missing or
+ * too old shows "CPU (ORT)" in the readout rather than pretending.
+ *
+ * The model this was written for takes `[1, 384, 384, 3]` floats in 0..1, interleaved, no letterboxing — the app
+ * crops a square region of the screen, so a plain resize is the whole of the mapping. It answers with `[1, 6, 3024]`:
+ * four box values in input pixels and two class scores per anchor, which is the layout the shared decoder already
+ * understands.
+ */
+class OrtDetector final : public Detector {
+public:
+    OrtDetector() = default;
+    ~OrtDetector() override { unload(); }
+
+    bool load(const ModelFiles& files, const ModelProfile& profile) override;
+    /**
+     * The processor is chosen in [load], not timed here: the NPU either compiles the graph or it does not, and timing
+     * a CPU session against a DSP one would cost seconds on every Start to learn what `backendName()` already says.
+     */
+    void chooseBackend(const std::function<bool()>& shouldStop) override;
+    bool prepare(int slot, const RoiFrame& frame) override;
+    bool infer(int slot) override;
+    bool decode(int slot, DetectionBatch& batch) override;
+    const char* backendName() const override { return onNpu_ ? "NPU (QNN)" : "CPU (ORT)"; }
+
+private:
+    /// Frees everything but the runtime, which lives for the process.
+    void unload();
+    /// Makes a session over the model, on the NPU when `useNpu`. Leaves the detector unloaded when that fails.
+    bool createSession(const std::string& modelPath, bool useNpu);
+    /// Reads the picture input's size and layout, and prepares the writer that fills it.
+    bool readInput();
+    /// Reads the answer's shape: how many rows and columns a decoded run will have.
+    bool readOutput();
+    /// Tells the QNN provider where QAIRT lives, and lets the FastRPC loader find the DSP-side skeleton.
+    bool configureQnn();
+    /// Runs `slot`'s prepared picture through the session and keeps the answer.
+    bool run(int slot);
+
+    const OrtApi* api_ = nullptr;
+    OrtEnv* env_ = nullptr;
+    OrtSession* session_ = nullptr;
+    OrtMemoryInfo* memory_ = nullptr;
+    OrtAllocator* allocator_ = nullptr;
+    char* inputName_ = nullptr;
+    char* outputName_ = nullptr;
+    bool onNpu_ = false;
+    int rows_ = 0;   ///< Rows of the answer: 6 for a two class export with boxes first.
+    int cols_ = 0;   ///< Columns of the answer: the number of anchors, 3024 at 384 px.
+    InputWriter inputWriter_;
+    std::vector<uint8_t> resized_;   ///< The region shrunk to the input size, when it is larger.
+    /// What each slot holds between the stages, in the layout the model asked for.
+    struct Slot {
+        std::vector<float> input;    ///< The prepared picture.
+        std::vector<float> answer;   ///< The answer, copied out of the tensor after the run.
+    };
+    Slot slots_[kStageSlots];
+};
+
+}  // namespace aimbuddy
+
+#endif  // AIMBUDDY_DETECTOR_ORT_DETECTOR_H

@@ -170,6 +170,8 @@ set(ESP_SOURCES
     detector/detector_factory.cpp
     detector/litert_runtime.cpp
     detector/ncnn_detector.cpp
+    detector/ort_detector.cpp
+    detector/ort_runtime.cpp
     detector/tflite_detector.cpp
     pipeline/aim_loop.cpp
     renderer/imgui_menu.cpp

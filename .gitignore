@@ -47,6 +47,15 @@ keystore.properties
 # (~15 MB, well inside GitHub's per-file/per-repo soft limits).
 !app/src/main/cpp/ncnn/lib/**/*.a
 
+# ONNX Runtime and the Qualcomm QNN libraries are loaded at run time with dlopen
+# from the app's native library directory. Nothing here builds them, so a checkout
+# without them would compile and then fall back to the CPU at run time without
+# saying why. Keep them in the tree.
+!app/src/main/jniLibs/**/*.so
+# The one exception: 86 MB is more than a git blob may be, so it is fetched by
+# scripts/fetch-vendor-libs.sh from the vendor-libs-qnn-2.46 release instead.
+app/src/main/jniLibs/arm64-v8a/libQnnHtpPrepare.so
+
 # Python virtual environments and caches
 .venv/
 venv/

@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "ncnn_detector.h"
+#include "ort_detector.h"
 #include "tflite_detector.h"
 
 namespace aimbuddy {
@@ -20,6 +21,8 @@ std::unique_ptr<Detector> makeDetector(ModelFormat format) {
             return std::make_unique<NcnnDetector>();
         case ModelFormat::kTflite:
             return std::make_unique<TfliteDetector>();
+        case ModelFormat::kOnnx:
+            return std::make_unique<OrtDetector>();
     }
     return nullptr;
 }

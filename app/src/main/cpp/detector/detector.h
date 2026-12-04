@@ -18,6 +18,7 @@ namespace aimbuddy {
 enum class ModelFormat : int {
     kNcnn = 0,    ///< A .param file and a .bin file, run by NCNN.
     kTflite = 1,  ///< One .tflite file, run by LiteRT.
+    kOnnx = 2,    ///< One .onnx file, run by ONNX Runtime — on the NPU through its QNN provider when QAIRT is shipped.
 };
 
 /// The format Kotlin names by `code`; false for a number this build does not know.

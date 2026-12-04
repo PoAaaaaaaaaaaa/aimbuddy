@@ -1,0 +1,8 @@
+{
+  "title": "Robot Range V11",
+  "description": "yolov8n at 384 px, two classes: class 0 is an enemy, class 1 a teammate. Runs on the NPU through ONNX Runtime, and falls back to the CPU when the phone has no QAIRT beside the app.",
+  "author": "PoA",
+  "version": 11,
+  "roles": ["body", "ignore"],
+  "inputSize": 384
+}

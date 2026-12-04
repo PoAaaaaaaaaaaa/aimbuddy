@@ -125,6 +125,7 @@
     <string name="models_store_saved">No connection. The list below was saved earlier.</string>
     <string name="models_import_unreadable">AimBuddy cannot read that pair of files as a detection model.</string>
     <string name="models_import_unreadable_tflite">AimBuddy cannot read that .tflite file as a detection model.</string>
+    <string name="models_import_unreadable_onnx">AimBuddy cannot read that .onnx file as a detection model. It needs one picture input of 1 x S x S x 3 floats and one detection output.</string>
     <string name="models_delete_title">Delete this model?</string>
     <string name="models_delete_message">\"%1$s\" will be removed from this phone.</string>
     <string name="models_next_start">Used the next time you press Start.</string>

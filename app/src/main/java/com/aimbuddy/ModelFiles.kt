@@ -30,4 +30,17 @@ sealed class ModelFiles {
         override val modelPath: String get() = path
         override val weightsPath: String? get() = null
     }
+
+    /**
+     * An ONNX export: one `.onnx` file holding the network and its weights.
+     *
+     * This is the only format that can run on the phone's NPU: ONNX Runtime's QNN provider compiles the graph for the
+     * Hexagon tensor processor. The libraries it needs travel in the APK next to `libesp_native.so`, which is where
+     * the native side looks for them; see `detector/ort_runtime.cpp`.
+     */
+    data class Onnx(val path: String) : ModelFiles() {
+        override val formatCode: Int get() = 2
+        override val modelPath: String get() = path
+        override val weightsPath: String? get() = null
+    }
 }

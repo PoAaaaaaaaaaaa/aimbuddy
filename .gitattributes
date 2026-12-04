@@ -1,2 +1,5 @@
 # Model files are served as they are committed, so their bytes must not change with the platform.
 model/** -text
+
+# Prebuilt native libraries travel byte for byte; a platform that rewrote a line ending here would corrupt them.
+app/src/main/jniLibs/** -text -diff

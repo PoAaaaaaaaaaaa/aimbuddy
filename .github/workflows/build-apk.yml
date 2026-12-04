@@ -41,20 +41,35 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      # libQnnHtpPrepare.so is 86 MB, which is larger than a git blob may be, so it is not in
+      # the tree: it lives gzipped on the vendor-libs-qnn-2.46 release and is unpacked here.
+      # The script checks both the archive and the library against their SHA-256.
+      - name: Fetch the prebuilt QNN libraries that are not in the tree
+        run: bash scripts/fetch-vendor-libs.sh
+
       - name: Check the bundled model's hashes
         shell: bash
         run: |
           set -euo pipefail
-          # Every folder under models/ is a bundled model; each one's files must be there and non-empty.
-          # The hashes are checked against BundledModel.kt by the app at runtime, so a mismatch there
-          # is caught on the phone; here the point is that the assets made it into the checkout at all.
+          # Every folder under models/ is a bundled model. Each one needs its description and its weights:
+          # an NCNN pair (model.param + model.bin), or one self-contained .onnx or .tflite file. The hashes are
+          # checked against BundledModel.kt by the app at runtime, so a mismatch there is caught on the phone;
+          # here the point is that the assets made it into the checkout at all.
           for dir in app/src/main/assets/models/*/; do
             echo "== $dir"
             ls -l "$dir"
-            for f in model.param model.bin model.json; do
-              test -s "${dir}${f}" || { echo "ERROR: ${dir}${f} is missing or empty"; exit 1; }
+            test -s "${dir}model.json" || { echo "ERROR: ${dir}model.json is missing or empty"; exit 1; }
+            if [ -s "${dir}model.param" ] && [ -s "${dir}model.bin" ]; then
+              sha256sum "${dir}"model.param "${dir}"model.bin "${dir}"model.json
+              continue
+            fi
+            single=0
+            for f in "${dir}"*.onnx "${dir}"*.tflite; do
+              [ -s "$f" ] || continue
+              single=1
+              sha256sum "$f" "${dir}model.json"
             done
-            sha256sum "${dir}"model.param "${dir}"model.bin "${dir}"model.json
+            [ "$single" = 1 ] || { echo "ERROR: ${dir} has no model.param+model.bin pair and no .onnx or .tflite file"; exit 1; }
           done
 
       # Only the debug APK. A release APK must be signed with the project's stable

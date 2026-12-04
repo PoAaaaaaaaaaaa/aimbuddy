@@ -13,6 +13,9 @@ bool modelFormatFromCode(int code, ModelFormat* format) {
         case static_cast<int>(ModelFormat::kTflite):
             *format = ModelFormat::kTflite;
             return true;
+        case static_cast<int>(ModelFormat::kOnnx):
+            *format = ModelFormat::kOnnx;
+            return true;
         default:
             return false;
     }

@@ -70,6 +70,7 @@ class ModelCatalog internal constructor(private val modelsDir: File, private val
         private const val KEY_INSTALLED_MODELS_JSON = "installed_models_json"
         private const val KEY_ACTIVE_MODEL_ID = "active_model_id"
         private const val KEY_TFLITE_PATH = "tflitePath"
+        private const val KEY_ONNX_PATH = "onnxPath"
     }
 
     /**
@@ -207,6 +208,10 @@ class ModelCatalog internal constructor(private val modelsDir: File, private val
         if (tflitePath.isNotBlank()) {
             return ModelFiles.Tflite(tflitePath)
         }
+        val onnxPath = obj.optString(KEY_ONNX_PATH)
+        if (onnxPath.isNotBlank()) {
+            return ModelFiles.Onnx(onnxPath)
+        }
         val paramPath = obj.optString("paramPath")
         val binPath = obj.optString("binPath")
         return if (paramPath.isBlank() || binPath.isBlank()) null else ModelFiles.Ncnn(paramPath, binPath)
@@ -223,6 +228,7 @@ class ModelCatalog internal constructor(private val modelsDir: File, private val
                 obj.put("binPath", files.binPath)
             }
             is ModelFiles.Tflite -> obj.put(KEY_TFLITE_PATH, files.path)
+            is ModelFiles.Onnx -> obj.put(KEY_ONNX_PATH, files.path)
         }
     }
 
