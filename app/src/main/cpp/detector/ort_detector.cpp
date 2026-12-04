@@ -2,11 +2,14 @@
 
 #include <ncnn/mat.h>
 
+#include <dirent.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <algorithm>
+#include <string>
 #include <vector>
 
 #include "../settings.h"
@@ -51,6 +54,71 @@ void noteIfFailed(const OrtApi& api, OrtStatus* status, const char* what) {
     }
     LOGW("%s: %s", what, api.GetErrorMessage(status));
     api.ReleaseStatus(status);
+}
+
+/**
+ * What can be found out about the DSP channel from inside the app, as a short phrase for the readout.
+ *
+ * A graph can fail to reach the DSP for reasons that look identical from the timing: the channel is down, the skeleton
+ * is somewhere the loader cannot read, or the DSP looked at the graph and refused it. This reads the two facts that are
+ * visible without the loader's own logs — whether the CDSP is running, and whether this process can actually open the
+ * skeleton it pointed the loader at — so a failure report says which of them holds.
+ */
+/// The first line of a small text file, trimmed; empty when it cannot be read.
+std::string readFirstLine(const std::string& path) {
+    std::string line;
+    FILE* file = std::fopen(path.c_str(), "r");
+    if (file == nullptr) {
+        return line;
+    }
+    char buffer[64] = {};
+    if (std::fgets(buffer, sizeof(buffer), file) != nullptr) {
+        line = buffer;
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r' || line.back() == ' ')) {
+            line.pop_back();
+        }
+    }
+    std::fclose(file);
+    return line;
+}
+
+const char* dspChannelState() {
+    static std::string state;
+    state.clear();
+
+    // The remote processor the NPU lives on. Its name differs between SoCs, so the entry is matched by name.
+    static const char* kRemoteprocRoot = "/sys/class/remoteproc";
+    DIR* dir = opendir(kRemoteprocRoot);
+    std::string cdsp = "cdsp state unknown";
+    if (dir != nullptr) {
+        while (dirent* entry = readdir(dir)) {
+            const std::string name = entry->d_name;
+            if (name.find("remoteproc") != 0) {
+                continue;
+            }
+            const std::string path = std::string(kRemoteprocRoot) + "/" + name;
+            const std::string firmware = readFirstLine(path + "/firmware");
+            if (firmware.find("cdsp") == std::string::npos && firmware.find("nsp") == std::string::npos) {
+                continue;
+            }
+            const std::string running = readFirstLine(path + "/state");
+            cdsp = "cdsp " + (running.empty() ? std::string("?") : running);
+            break;
+        }
+        closedir(dir);
+    }
+    state += cdsp;
+
+    // Whether the skeleton can be opened at all by this process. A file that cannot be read here cannot be read by a
+    // loader this process hands it to, which is the difference between a QAIRT that is misplaced and one that is
+    // present but unreachable.
+    const std::string skeleton = nativeLibraryDir() + "/libQnnHtpV75Skel.so";
+    const bool readable = fileExists(skeleton);
+    state += readable ? "; skel readable" : "; skel UNREADABLE at ";
+    if (!readable) {
+        state += skeleton;
+    }
+    return state.c_str();
 }
 
 }  // namespace
@@ -101,14 +169,16 @@ bool OrtDetector::confirmNpuByTiming() {
     std::sort(steady.begin(), steady.end());
     const float median = steady[steady.size() / 2];
     if (median > kMaxNpuMs) {
-        // The reason is what the readout shows, so it carries the two facts that decide the next question: where QAIRT
-        // was expected to be, and what the DSP loader was told. Without them a report of "the DSP took nothing" cannot
-        // be acted on — the two commonest causes are a path the process cannot read and a loader that never saw it.
-        char reason[320] = {};
+        // The reason is what the readout shows, so it carries what decides the next question: where QAIRT was expected,
+        // what the loader was told, and whether the DSP channel itself is up. Those three separate the causes that all
+        // look alike from here — a path this process cannot read, a loader that never saw it, and a graph the DSP
+        // refused to compile.
+        char reason[512] = {};
         std::snprintf(reason, sizeof(reason),
-                      "the DSP accepted no part of the graph (%.1f ms a frame); backend %s; ADSP_LIBRARY_PATH %s",
+                      "the DSP accepted no part of the graph (%.1f ms a frame); backend %s; ADSP_LIBRARY_PATH %s; %s",
                       median, (nativeLibraryDir() + "/" + kQnnBackendLibrary).c_str(),
-                      std::getenv("ADSP_LIBRARY_PATH") != nullptr ? std::getenv("ADSP_LIBRARY_PATH") : "(unset)");
+                      std::getenv("ADSP_LIBRARY_PATH") != nullptr ? std::getenv("ADSP_LIBRARY_PATH") : "(unset)",
+                      dspChannelState());
         npuUnavailableReason_ = reason;
         LOGW("%s", npuUnavailableReason_.c_str());
         // The DSP loader's own account of the failure goes to the log: the readout has no room for it, and it is the
