@@ -3,8 +3,11 @@
 #include <ncnn/mat.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <vector>
 
 #include "../settings.h"
 #include "../utils/logger.h"
@@ -60,19 +63,28 @@ void noteIfFailed(const OrtApi& api, OrtStatus* status, const char* what) {
  * graph — `CreateSession` still succeeds and every node is quietly left to the CPU. That is how a phone with a stale
  * `/vendor/lib64/libQnnHtp.so` came to claim "NPU (QNN)" while running at 64 ms a frame.
  *
- * The one thing that cannot lie is the clock, and the gap is not a subtle one: this model takes about 0.85 ms on the
- * DSP and 60 ms or more on the CPU, so any threshold in between separates them. The probe runs the session a few times
- * and keeps the fastest, because the first run after a session is made pays for the DSP's own finalisation.
+ * The clock is the only witness, and the gap is not subtle: this model takes about 0.85 ms on the DSP and tens of
+ * milliseconds on the CPU. But a clock read on a busy thread measures the thread, not the network — a first version of
+ * this ran on the UI thread while the screen was being drawn and read 81 ms for a graph that was in fact on the DSP,
+ * then threw the NPU away. So the probe:
+ *
+ *   * runs more times than a single sample needs, and judges the *median*, not the best — one sample can be lost to a
+ *     preemption, and taking the best would make a genuinely slow run look fast when one sample got lucky;
+ *   * compares against a threshold an order of magnitude above the DSP's cost, so ordinary jitter cannot cross it;
+ *   * is documented as something to run off the UI thread. `chooseBackend` is the caller's hook for exactly that, and
+ *     the pipeline already calls it from its own thread.
  */
 bool OrtDetector::confirmNpuByTiming() {
-    constexpr int kProbeRuns = 3;
-    // Three times the DSP's cost and well under a third of the CPU's: this model cannot land between 2.5 ms and 60 ms.
-    constexpr float kMaxNpuMs = 5.0f;
+    constexpr int kProbeRuns = 7;
+    // Twenty times the DSP's cost, and an eighth of the CPU's: a measurement has to be wrong by an order of magnitude
+    // in either direction before this line is crossed.
+    constexpr float kMaxNpuMs = 15.0f;
     if (session_ == nullptr) {
         onNpu_ = false;
         return false;
     }
-    float best = 1e9f;
+    std::vector<float> times;
+    times.reserve(kProbeRuns);
     for (int i = 0; i < kProbeRuns; ++i) {
         const auto began = std::chrono::steady_clock::now();
         const bool ok = run(0);
@@ -82,17 +94,21 @@ bool OrtDetector::confirmNpuByTiming() {
             onNpu_ = false;
             return false;
         }
-        if (ms < best) {
-            best = ms;
-        }
+        times.push_back(ms);
     }
-    if (best > kMaxNpuMs) {
-        npuUnavailableReason_ = "the DSP accepted no part of the graph (" + std::to_string(best) + " ms a frame)";
+    // The median of the runs after the first: the first pays for the DSP's own finalisation, and the rest are steady.
+    std::vector<float> steady(times.begin() + 1, times.end());
+    std::sort(steady.begin(), steady.end());
+    const float median = steady[steady.size() / 2];
+    if (median > kMaxNpuMs) {
+        char reason[96] = {};
+        std::snprintf(reason, sizeof(reason), "the DSP accepted no part of the graph (%.1f ms a frame)", median);
+        npuUnavailableReason_ = reason;
         LOGW("%s", npuUnavailableReason_.c_str());
         onNpu_ = false;
         return false;
     }
-    LOGI("The NPU runs the model in %.2f ms a frame", best);
+    LOGI("The NPU runs the model in %.2f ms a frame", median);
     onNpu_ = true;
     return true;
 }
@@ -125,6 +141,7 @@ void OrtDetector::unload() {
     allocator_ = nullptr;
     api_ = nullptr;
     onNpu_ = false;
+    requestedNpu_ = false;
     loaded_ = false;
     // Cleared here rather than in `load`, so a reason from a previous model never outlives it: the readout shows this
     // string, and a stale one would blame the wrong cause.
@@ -417,25 +434,32 @@ bool OrtDetector::load(const ModelFiles& files, const ModelProfile& profile) {
     // that only accepted the provider's name still runs the model on the CPU, and would otherwise be reported as an
     // NPU one. `onNpu_` is settled from that timing, not from the provider having been asked for.
     //
-    // It has to happen *after* `learnOutput`, because the timing runs overwrite slot 0 — the probe's answer is the only
-    // sample the decoder is taught from, and it cannot be re-taken once the picture has been replaced.
+    // That timing happens in [chooseBackend], not here: this method runs on whichever thread asked for the model — the
+    // UI thread, when the player picks one — and a clock read there measures the screen, not the network.
     if (!learnOutput(slots_[0].answer.data(), rows_, cols_, size, profile)) {
         LOGE("The model did not produce a readable detection tensor");
         unload();
         return false;
     }
-    if (onNpu_ && !confirmNpuByTiming()) {
-        LOGW("The model stays on the CPU: %s", npuUnavailableReason_.c_str());
-    }
+    // Until something times it, a session that accepted the provider is reported as using it: the pipeline calls
+    // chooseBackend before the first frame and settles the question, and a caller that never runs frames keeps the
+    // hopeful answer rather than a wrong one.
+    requestedNpu_ = onNpu_;
     loaded_ = true;
     LOGI("ONNX Runtime loaded the model for the %s", onNpu_ ? "NPU" : "CPU");
     return true;
 }
 
 void OrtDetector::chooseBackend(const std::function<bool()>& shouldStop) {
-    // Nothing to time: [load] already made the session on the DSP or gave up on it. The thread still gets pinned to
-    // the fast cores by the caller, which is what this step is for in the other formats too.
     (void)shouldStop;
+    // The NPU is asked for in [load], but whether it took the graph can only be told by timing, and this is the thread
+    // that will run the network: the pipeline calls this on its own thread before the first frame, while [load] ran on
+    // the caller's — often the UI thread, whose measurements belong to the screen. Deciding here is what makes the
+    // number mean "the network's time" rather than "how busy the drawing thread was".
+    if (!isLoaded() || !requestedNpu_) {
+        return;
+    }
+    confirmNpuByTiming();
 }
 
 bool OrtDetector::prepare(int slot, const RoiFrame& frame) {

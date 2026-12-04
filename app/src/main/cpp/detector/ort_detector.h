@@ -70,6 +70,8 @@ private:
     char* inputName_ = nullptr;
     char* outputName_ = nullptr;
     bool onNpu_ = false;
+    /// Whether the QNN provider was asked for at all: what `chooseBackend` needs before it can confirm by timing.
+    bool requestedNpu_ = false;
     /// Why the NPU was not used: set when it was skipped or refused, empty while it is in use.
     std::string npuUnavailableReason_;
     int rows_ = 0;   ///< Rows of the answer: 6 for a two class export with boxes first.
