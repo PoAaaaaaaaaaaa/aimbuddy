@@ -241,39 +241,10 @@ if(MEDIANDK_LIB)
     target_link_libraries(esp_native ${MEDIANDK_LIB})
 endif()
 
-# =============================================================================
-# OpenMP, linked statically.
-#
-# The vendored NCNN archive calls the OpenMP runtime directly: its int8 convolution kernels are `__kmpc_*` call sites,
-# resolved when the library loads. Linking the shared libomp means whatever libomp.so ends up in the APK at load time
-# has to be the same build the archive was compiled against, and it is not — LiteRT ships its own, 975,976 bytes
-# against the NDK's 1,205,616, and packaging that one made every int8 convolution call into a runtime with a
-# different internal layout. The result was a SIGSEGV inside `load_model`, on the device only.
-#
-# A static libomp removes the question. There is no libomp.so to get wrong, no merge order to depend on, and no
-# version skew between the archive and the runtime.
-# =============================================================================
-# =============================================================================
-# OpenMP, linked statically.
-#
-# The vendored NCNN archive calls the OpenMP runtime directly: its int8 convolution kernels are `__kmpc_*` call sites,
-# resolved when the library loads. Linking the shared runtime means whatever libomp.so ends up in the APK has to be the
-# same build the archive was compiled against, and it is not — LiteRT ships one of 975,976 bytes and the NDK ships one
-# of 1,205,616, with different internal layouts. Packaging LiteRT's made every int8 convolution call into a mismatched
-# runtime and fault on the first one, which is the SIGSEGV in `load_model` that happened on the device only.
-#
-# A static archive removes the question: there is no libomp.so to get wrong. The path is found by searching the NDK
-# rather than by assuming a layout, because the clang directory name is the NDK's business and changed between
-# releases.
-# =============================================================================
-# OpenMP. The runtime that ends up in the APK must be the one this archive was compiled against — ncnn's int8 kernels
-# are `__kmpc_*` call sites resolved at load time, and LiteRT ships a different build of the same library. See the
-# packaging block in app/build.gradle and the copy vendored into src/main/jniLibs/arm64-v8a/libomp.so, which is the
-# NDK's own and wins the merge.
+# Link OpenMP if available (NCNN uses it for multi-core CPU inference)
 find_package(OpenMP)
 if(OpenMP_CXX_FOUND)
     target_link_libraries(esp_native OpenMP::OpenMP_CXX)
-    message(STATUS "OpenMP: ${OpenMP_CXX_FLAGS}")
 else()
     message(WARNING "OpenMP not found: NCNN will run its convolutions on one thread, several times slower.")
 endif()

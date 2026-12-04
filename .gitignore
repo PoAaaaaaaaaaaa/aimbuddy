@@ -36,8 +36,6 @@ keystore.properties
 
 # Native and symbol artifacts
 *.so
-# The NDK's OpenMP runtime, vendored so it wins the jniLibs merge over LiteRT's different build.
-!app/src/main/jniLibs/**/libomp.so
 *.o
 *.obj
 *.a
