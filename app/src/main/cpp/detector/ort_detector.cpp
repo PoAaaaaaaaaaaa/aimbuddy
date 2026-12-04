@@ -101,10 +101,19 @@ bool OrtDetector::confirmNpuByTiming() {
     std::sort(steady.begin(), steady.end());
     const float median = steady[steady.size() / 2];
     if (median > kMaxNpuMs) {
-        char reason[96] = {};
-        std::snprintf(reason, sizeof(reason), "the DSP accepted no part of the graph (%.1f ms a frame)", median);
+        // The reason is what the readout shows, so it carries the two facts that decide the next question: where QAIRT
+        // was expected to be, and what the DSP loader was told. Without them a report of "the DSP took nothing" cannot
+        // be acted on — the two commonest causes are a path the process cannot read and a loader that never saw it.
+        char reason[320] = {};
+        std::snprintf(reason, sizeof(reason),
+                      "the DSP accepted no part of the graph (%.1f ms a frame); backend %s; ADSP_LIBRARY_PATH %s",
+                      median, (nativeLibraryDir() + "/" + kQnnBackendLibrary).c_str(),
+                      std::getenv("ADSP_LIBRARY_PATH") != nullptr ? std::getenv("ADSP_LIBRARY_PATH") : "(unset)");
         npuUnavailableReason_ = reason;
         LOGW("%s", npuUnavailableReason_.c_str());
+        // The DSP loader's own account of the failure goes to the log: the readout has no room for it, and it is the
+        // only place that says *why* the skeleton did not come up.
+        LOGE("QNN backend did not take the graph: %s", npuUnavailableReason_.c_str());
         onNpu_ = false;
         return false;
     }
