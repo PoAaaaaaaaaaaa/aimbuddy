@@ -349,7 +349,7 @@ flowchart LR
     agree -->|yes| gpu["Use the GPU"]
 ```
 
-The GPU is shared with the game, so it has to be clearly faster. It also has to give the CPU's answer to a test picture (the sorted values of the two outputs within 5% of the CPU's range at 64 ranks, and none that is not a number), because a driver that is fast and wrong would leave the detector blind. While Android reports that the phone is warm, detection is limited to 30 runs a second, and to 15 when it is hot. `FrameThinner` keeps to that schedule by skipping frames, not by holding them back, so a frame that is detected is detected the moment it arrives.
+The GPU is shared with the game, so it has to be clearly faster. It also has to give the CPU's answer to a test picture (the sorted values of the two outputs within 5% of the CPU's range at 64 ranks, and none that is not a number), because a driver that is fast and wrong would leave the detector blind.
 
 A model comes in one of two formats, and only the part that runs the network differs. An NCNN model (`.param` and `.bin`) runs on the CPU or through Vulkan. A TFLite model (one `.tflite` file) runs through LiteRT 1.4.2: on the CPU through XNNPACK, or through LiteRT's GPU delegate (OpenCL, half precision), chosen by the same timing and test picture. The model says how it wants its picture, channels per pixel or in planes, floats or 8-bit integers, and the detector writes exactly that straight into the model's input with one table look-up per value, after the same resize the NCNN path uses. Decoding, tracking and everything after are shared. The LiteRT libraries are opened only when a `.tflite` model is loaded, so an NCNN model never loads them.
 

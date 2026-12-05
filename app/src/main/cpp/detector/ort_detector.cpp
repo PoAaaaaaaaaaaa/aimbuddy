@@ -315,6 +315,16 @@ bool OrtDetector::confirmNpuByTiming() {
 
 void OrtDetector::unload() {
     if (api_ != nullptr) {
+        // Before the session: these wrappers were made against it, and releasing them after it is gone would be
+        // handing back a handle to something that no longer exists.
+        for (Slot& slot : slots_) {
+            if (slot.inputValue != nullptr) {
+                api_->ReleaseValue(slot.inputValue);
+                slot.inputValue = nullptr;
+            }
+            slot.inputValueData = nullptr;
+        }
+        shapeChecked_ = false;
         if (session_ != nullptr) {
             api_->ReleaseSession(session_);
         }
@@ -773,6 +783,21 @@ bool OrtDetector::prepare(int slot, const RoiFrame& frame) {
     return true;
 }
 
+bool OrtDetector::answerShapeMatches(OrtValue* output, size_t expected) {
+    OrtTensorTypeAndShapeInfo* info = nullptr;
+    if (api_->GetTensorTypeAndShape(output, &info) != nullptr || info == nullptr) {
+        return false;
+    }
+    size_t count = 0;
+    const bool read = api_->GetTensorShapeElementCount(info, &count) == nullptr;
+    api_->ReleaseTensorTypeAndShapeInfo(info);
+    if (!read || count != expected) {
+        LOGW("The answer holds %zu values where the model declared %zu", read ? count : 0, expected);
+        return false;
+    }
+    return true;
+}
+
 bool OrtDetector::run(int slot) {
     if (session_ == nullptr || memory_ == nullptr) {
         return false;
@@ -780,20 +805,30 @@ bool OrtDetector::run(int slot) {
     Slot& target = slots_[slot];
     const int size = inputWriter_.spec().size;
     const int64_t shape[4] = {1, size, size, 3};
-    OrtValue* input = nullptr;
-    OrtStatus* status = api_->CreateTensorWithDataAsOrtValue(memory_, target.input.data(),
-                                                            target.input.size() * sizeof(float), shape, 4,
-                                                            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input);
-    if (status != nullptr) {
-        LOGE("The picture could not be handed to ONNX Runtime: %s", api_->GetErrorMessage(status));
-        api_->ReleaseStatus(status);
-        return false;
+    // The wrapper around `target.input` is built once and kept. It holds a pointer into the vector, so it is remade
+    // only when the vector's size changed — which is at load, since the model fixes the input size. Every frame after
+    // that reuses it, and the release that used to follow each run is gone with it.
+    if (target.inputValue == nullptr || target.inputValueData != target.input.data()) {
+        if (target.inputValue != nullptr) {
+            api_->ReleaseValue(target.inputValue);
+            target.inputValue = nullptr;
+        }
+        OrtStatus* made = api_->CreateTensorWithDataAsOrtValue(
+            memory_, target.input.data(), target.input.size() * sizeof(float), shape, 4,
+            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &target.inputValue);
+        if (made != nullptr) {
+            LOGE("The picture could not be handed to ONNX Runtime: %s", api_->GetErrorMessage(made));
+            api_->ReleaseStatus(made);
+            target.inputValue = nullptr;
+            return false;
+        }
+        target.inputValueData = target.input.data();
     }
+    OrtValue* input = target.inputValue;
     OrtValue* output = nullptr;
     const char* inputNames[1] = {inputName_};
     const char* outputNames[1] = {outputName_};
-    status = api_->Run(session_, nullptr, inputNames, &input, 1, outputNames, 1, &output);
-    api_->ReleaseValue(input);
+    OrtStatus* status = api_->Run(session_, nullptr, inputNames, &input, 1, outputNames, 1, &output);
     if (status != nullptr) {
         LOGE("The model failed to run: %s", api_->GetErrorMessage(status));
         api_->ReleaseStatus(status);
@@ -803,7 +838,11 @@ bool OrtDetector::run(int slot) {
         return false;
     }
     const size_t expected = static_cast<size_t>(rows_) * cols_;
-    target.answer.assign(expected, 0.0f);
+    // Sized once, not every frame. `assign` would zero all 18k floats and then have them overwritten by the copy
+    // below — 72 KB of stores per inference that nothing ever reads.
+    if (target.answer.size() != expected) {
+        target.answer.resize(expected);
+    }
     void* data = nullptr;
     status = api_->GetTensorMutableData(output, &data);
     bool ok = status == nullptr && data != nullptr;
@@ -812,19 +851,21 @@ bool OrtDetector::run(int slot) {
         api_->ReleaseStatus(status);
     }
     if (ok) {
-        OrtTensorTypeAndShapeInfo* shapeInfo = nullptr;
-        if (api_->GetTensorTypeAndShape(output, &shapeInfo) == nullptr && shapeInfo != nullptr) {
-            size_t count = 0;
-            if (api_->GetTensorShapeElementCount(shapeInfo, &count) == nullptr &&
-                count == target.answer.size()) {
-                std::memcpy(target.answer.data(), data, count * sizeof(float));
-            } else {
-                ok = false;
+        // The element count is a property of the session, not of this run: `rows_` and `cols_` came from the output
+        // tensor's type when the model loaded, and `answer` is that size. Asking the tensor for its shape here built
+        // and freed an `OrtTensorTypeAndShapeInfo` on every frame to learn a number that never changes.
+        //
+        // Checked once rather than never: a provider that returns a different shape than it declared would otherwise
+        // be copied past the end of `answer`. The check costs one shape query per session, on the first run.
+        if (!shapeChecked_) {
+            if (!answerShapeMatches(output, expected)) {
+                LOGE("The model answered with a shape other than the one it declared; it will not be used");
+                api_->ReleaseValue(output);
+                return false;
             }
-            api_->ReleaseTensorTypeAndShapeInfo(shapeInfo);
-        } else {
-            ok = false;
+            shapeChecked_ = true;
         }
+        std::memcpy(target.answer.data(), data, expected * sizeof(float));
     }
     api_->ReleaseValue(output);
     return ok;

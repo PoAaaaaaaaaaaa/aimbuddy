@@ -69,10 +69,6 @@ object NativeBridge {
     @JvmStatic
     external fun saveSettings()
 
-    /** The most detections a second to run, for when the phone is getting hot. Zero or less lifts the limit. */
-    @JvmStatic
-    external fun setDetectionRateLimit(perSecond: Float)
-
     /** Loads the detection model, with what its description says about it (see [ModelProfileSpec]). */
     fun loadModel(files: ModelFiles, spec: ModelProfileSpec): Boolean =
         loadModelFiles(files.formatCode, files.modelPath, files.weightsPath, spec.roles, spec.endToEnd, spec.inputSize)

@@ -278,6 +278,54 @@ dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW | RTLD_GLOBAL);
 
 ---
 
+## 七、NPU 起来之后：164 ms 的画面延迟
+
+推理降到 1~2 ms 之后，读数变成 `164 ms (NPU (QNN))`——网络不再是瓶颈，**抓帧成了瓶颈**。
+这一段与 NPU 无关，是修好 NPU 之后才暴露出来的。
+
+**量出来的三个数**（本机 SM8650 / Android 14 / 1600x2560）：
+
+| 测量 | 结果 |
+|---|---|
+| `screencap` 单帧（raw） | **116 / 122 / 131 ms** |
+| `screencap` 单帧（PNG） | 336 ms |
+| `screenrecord --help` 里有没有 `output-format` | **没有** |
+
+**因果链**：`root_capture.cpp` 先试流式路线（`screenrecord` 启动一次、持续输出 raw 帧），
+失败才回落到 `screencap`（每帧一个进程：fork、exec、动态链接、binder 线程池、合成、写 16 MB）。
+
+而 `ScreenrecordSource::start()` 是这样启动它的：
+
+```cpp
+::execl(path, "screenrecord", "--output-format=raw-frames", "--size", size, "--time-limit", "0", "-", …);
+```
+
+这台机器上的 `screenrecord` 是 **v1.4**，`--help` 只有 1130 字节，
+列出的选项是 `--size`、`--bit-rate`、`--bugreport`、`--time-limit`、`--display-id`、`--verbose`、
+`--version`——**没有 `--output-format`**。传了不认识的参数，它打印 usage 并退出 2，一帧都不写。
+于是流式路线静默失败 → 回落 `screencap` → 164 ms。
+
+**修法**：
+
+1. **启动前先问一句**。`supportsRawFrames()` 跑一次 `screenrecord --help`，读它的文本找
+   `output-format`。没有就不启动，并把原因带出去：
+   `this phone's screenrecord has no --output-format (it cannot stream raw frames)`。
+   代价是一个短暂子进程，换来的是"为什么慢"从沉默变成一句话。
+2. **加 `--bit-rate 100M`**。`--raw-frames` 下这个值不是压缩预算（帧本来就是未压缩的），
+   但 `screenrecord` 仍会按它建一个编码器，低码率会让编码器拖慢采集循环。
+
+**要注意的**：这台机器上流式路线**依然用不了**——它的 `screenrecord` 根本不支持。
+修完的效果是"明确告诉你用不了"，不是"变快了"。真正要提速得换路子：
+
+- 改用 `MediaProjection` + `ImageReader`（不走 root，也不走外部进程，但需要录屏授权）
+- 或让 helper 直接用 `SurfaceControl` / `eglPresentationTimeANDROID` 拉帧
+- 或接受 `screencap`，把区域裁得更小（当前已是几千字节级别，但进程启动成本占比很大）
+
+`grab` 那个读数就是为这件事准备的：读数上 `grab ≈ 120` 说明瓶颈在抓帧，
+`grab` 小而不快才该去看推理。
+
+---
+
 ## 六、怎么跑 / 怎么瘦身
 
 ```bash

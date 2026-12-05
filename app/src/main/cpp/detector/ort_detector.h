@@ -76,12 +76,34 @@ private:
     std::string npuUnavailableReason_;
     int rows_ = 0;   ///< Rows of the answer: 6 for a two class export with boxes first.
     int cols_ = 0;   ///< Columns of the answer: the number of anchors, 3024 at 384 px.
+    /**
+     * Whether the first run's output shape has been checked against the declared one.
+     *
+     * The per-frame read copies straight out of the tensor without asking for its shape, which is only safe while
+     * the shape is the one the model declared. One check per session is enough to make that true by measurement
+     * rather than by assumption, and it costs nothing after the first frame.
+     */
+    bool shapeChecked_ = false;
+    /// Whether `output`'s element count is `expected`, for that one check.
+    bool answerShapeMatches(OrtValue* output, size_t expected);
     InputWriter inputWriter_;
     std::vector<uint8_t> resized_;   ///< The region shrunk to the input size, when it is larger.
     /// What each slot holds between the stages, in the layout the model asked for.
     struct Slot {
         std::vector<float> input;    ///< The prepared picture.
         std::vector<float> answer;   ///< The answer, copied out of the tensor after the run.
+        /**
+         * The OrtValue that wraps `input`, made once and reused.
+         *
+         * It points at `input.data()`, so it has to be rebuilt whenever that vector reallocates — which happens at
+         * load and never again, since the size is fixed by the model. Rebuilding it here costs an OrtValue
+         * allocation per frame otherwise, together with the release, on the thread that has the least time to spare.
+         */
+        OrtValue* inputValue = nullptr;
+        /// The buffer `inputValue` was built around. A different address means the vector reallocated and the
+        /// wrapper points at freed memory, so it has to be remade — a size comparison alone would miss a vector
+        /// that reallocated to the same length.
+        const void* inputValueData = nullptr;
     };
     Slot slots_[kStageSlots];
 };

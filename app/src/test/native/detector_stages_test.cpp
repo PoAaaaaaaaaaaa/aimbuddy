@@ -6,7 +6,6 @@
 #include <vector>
 
 #include "core/detection_batch.h"
-#include "core/frame_thinner.h"
 #include "detector/detector.h"
 #include "test_harness.h"
 
@@ -254,20 +253,4 @@ TEST(detector_refuses_a_slot_it_was_never_given) {
     CHECK(batch.count == 1);
     // The slot is free again after a decode, so a second decode of the same run is refused.
     CHECK(!detector.decode(0, batch));
-}
-
-TEST(thinner_still_chooses_the_frames_that_reach_the_split_path) {
-    // The split path is downstream of the thinner, so a phone that asked for fewer detections must still get fewer
-    // frames through it — the overlap changes when the work happens, not how much of it there is.
-    FrameThinner thinner;
-    thinner.setMaxRate(30.0f);
-    int accepted = 0;
-    const int64_t startNs = 50'000'000'000;
-    for (int frame = 0; frame < 120; ++frame) {   // a second of a 120 Hz screen
-        if (thinner.accept(startNs + frame * (1'000'000'000 / 120))) {
-            ++accepted;
-        }
-    }
-    CHECK(accepted >= 28);
-    CHECK(accepted <= 32);
 }

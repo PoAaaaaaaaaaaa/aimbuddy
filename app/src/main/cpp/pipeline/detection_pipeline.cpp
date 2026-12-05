@@ -192,8 +192,8 @@ void DetectionPipeline::applyConfidenceIfChanged(float& applied) {
 }
 
 /**
- * Measures how the picture slid since the last frame it was looked at on, 30 times a second at
- * most. This runs on the capture thread, for frames the detector never sees as well: a box found
+ * Measures how the picture slid since the last frame it was looked at on, at a fixed rate.
+ * This runs on the capture thread, for frames the detector never sees as well: a box found
  * in a frame is drawn well over a tenth of a second later, and the camera must be known up to
  * that moment, not only up to the picture the box was found in. The enemies being followed move
  * by themselves, so they are left out: a large one crossing the middle of the view would otherwise
@@ -207,8 +207,7 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
         return;
     }
     std::lock_guard<std::mutex> lock(motionMutex_);
-    const float limit = maxRate_.load(std::memory_order_relaxed);
-    const int64_t intervalNs = std::max(kCameraLookIntervalNs, limit > 0.0f ? static_cast<int64_t>(1e9f / limit) : int64_t{0});
+    const int64_t intervalNs = kCameraLookIntervalNs;
     // A frame stamped no later than the last one looked at cannot be placed after it: after a stall one frame takes
     // the time it arrived and the next its own, earlier time. The next newer frame is compared with the last one looked
     // at, so no slide is lost.
@@ -622,10 +621,6 @@ void DetectionPipeline::run() {
     while (running_.load(std::memory_order_acquire)) {
         RoiFrame* frame = capture_.mailbox().waitForLatest(kFrameWait);
         if (frame == nullptr) {
-            continue;
-        }
-        if (!thinner_.accept(frame->captureTimeNs)) {
-            capture_.mailbox().endRead();   // the phone asked for fewer detections: this frame is left out
             continue;
         }
         const bool byColour = detectsByColour();

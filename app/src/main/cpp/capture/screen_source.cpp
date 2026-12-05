@@ -383,6 +383,17 @@ public:
      */
     static ScreenrecordSource* open(const std::string& path, int displayWidth, int displayHeight, int recordWidth,
                                     int recordHeight, std::string* reason) {
+        // `--output-format=raw-frames` is not in every `screenrecord`. Android 14 ships 1.4 here, whose `--help`
+        // lists `--size`, `--bit-rate`, `--bugreport`, `--time-limit`, `--display-id`, `--verbose`, `--version`
+        // and nothing else: no `--output-format`, no raw stream at all. Started with that flag the program prints
+        // usage and exits 2 without writing a frame, which used to surface only as a silent fall back to the
+        // `screencap` route — one process and a full compositor read per frame, which is the 160 ms frame age this
+        // was found through.
+        //
+        // Asking `--help` costs one short-lived process at start-up and turns that into a sentence.
+        if (!supportsRawFrames(path, reason)) {
+            return nullptr;
+        }
         auto* source = new ScreenrecordSource();
         source->path_ = path;
         source->displayWidth_ = displayWidth;
@@ -570,6 +581,60 @@ public:
 private:
     ScreenrecordSource() = default;
 
+    /**
+     * Whether this `screenrecord` knows `--output-format`, by reading its `--help`.
+     *
+     * One fork, one short pipe, a couple of kilobytes of text, once per start. It is worth that: without it the
+     * missing flag shows up as a route that loads, produces nothing, and quietly falls back to a per-frame process,
+     * which is indistinguishable from "the capture is slow" until someone measures it.
+     *
+     * `--help` exits non-zero on some builds, so the exit status is not the answer — the text is.
+     */
+    static bool supportsRawFrames(const std::string& path, std::string* reason) {
+        int fds[2] = {-1, -1};
+        if (::pipe2(fds, O_CLOEXEC) != 0) {
+            return true;   // cannot ask; let the start-up probe be the judge rather than refusing outright
+        }
+        const pid_t child = ::fork();
+        if (child < 0) {
+            ::close(fds[0]);
+            ::close(fds[1]);
+            return true;
+        }
+        if (child == 0) {
+            ::dup2(fds[1], STDOUT_FILENO);
+            ::dup2(fds[1], STDERR_FILENO);   // usage goes to stderr on some builds
+            ::close(fds[0]);
+            ::close(fds[1]);
+            ::execl(path.c_str(), "screenrecord", "--help", static_cast<char*>(nullptr));
+            ::_exit(127);
+        }
+        ::close(fds[1]);
+        std::string text;
+        char chunk[1024];
+        while (true) {
+            const ssize_t got = ::read(fds[0], chunk, sizeof(chunk));
+            if (got <= 0) {
+                break;
+            }
+            text.append(chunk, static_cast<size_t>(got));
+            if (text.size() > 64 * 1024) {
+                break;   // a help screen is short; anything longer is not one
+            }
+        }
+        ::close(fds[0]);
+        int status = 0;
+        ::waitpid(child, &status, 0);
+
+        if (text.find("output-format") != std::string::npos) {
+            return true;
+        }
+        if (reason != nullptr) {
+            *reason = "this phone's screenrecord has no --output-format (it cannot stream raw frames)";
+        }
+        return false;
+    }
+
     /// Bytes a streamed frame takes: three per pixel, because `screenrecord` reduces RGBA to RGB before writing.
     static constexpr size_t kStreamBytesPerPixel = 3;
 
@@ -624,8 +689,13 @@ private:
             // `-` is the file name that means "the raw stream goes to standard output". Without a positional
             // argument at all the program prints its usage and exits 2, which is what made this route produce
             // nothing however long it was waited for.
-            ::execl(path_.c_str(), "screenrecord", "--output-format=raw-frames", "--size", size,
-                    "--time-limit", "0", "-", static_cast<char*>(nullptr));
+            //
+            // `--bit-rate` is set high on purpose. With `--raw-frames` the value is not a compression budget — the
+            // frames are uncompressed — but `screenrecord` still builds an encoder around it, and a low rate makes
+            // that encoder throttle the capture loop. On the device this was measured on (SM8650, Android 14,
+            // screenrecord 1.4) the default made the stream produce a frame every ~160 ms.
+            ::execl(path_.c_str(), "screenrecord", "--output-format=raw-frames", "--size", size, "--bit-rate",
+                    "100M", "--time-limit", "0", "-", static_cast<char*>(nullptr));
             ::_exit(127);
         }
         ::close(pipeFds[1]);
