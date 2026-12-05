@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <mutex>
 
+#include "aim_pid.h"
 #include "aim_point.h"
 #include "camera_motion.h"
+#include "depth_ekf.h"
 #include "model_profile.h"
 #include "tracker.h"
 
@@ -60,6 +62,28 @@ struct AimSettings {
     float lockLossSeconds = 0.15f;      ///< How long a lost target is waited for before letting go.
     float switchRatio = 0.7f;           ///< A rival must be this much closer to take over the lock...
     float switchHoldSeconds = 0.15f;    ///< ...for this long. (Set both together with setSwitching.)
+
+    // --- The controller's own tuning ---
+    /**
+     * The PID that closes the gap, replacing the one-pole exponential approach the controller used to have.
+     *
+     * The old form was a proportional term and nothing else: it settled with a steady offset whenever anything was
+     * pushing the aim (recoil, a target walking, a camera that drifts), and the dead zone existed partly to hide that
+     * offset. The integral takes the offset out; the derivative brakes the approach so the loop arrives instead of
+     * overshooting. See aim_pid.h for why the gains are per second and what the anti-windup does.
+     */
+    PidGains pid{};
+
+    /// Tuning of the extended Kalman filter that estimates distance from the box height (see depth_ekf.h).
+    DepthEkfConfig depth{};
+
+    /// How far down a distant target's head the aim point sits, from 0 at the band's top to 1 at its bottom.
+    float farHeadPosition = 0.8f;
+
+    /// Whether the PID's integral is allowed to work. Off makes the loop the pure proportional approach it was, which
+    /// is useful for comparing the two in a test.
+    bool pidIntegral = true;
+
 };
 
 /// What the controller wants done with the assist's finger this step.
@@ -106,6 +130,19 @@ struct AimTelemetry {
     float deadFingerPx = 0.0f;  ///< For the latest such time: how far the finger had moved (net, along its main axis)...
     float deadSlidePx = 0.0f;   ///< ...and how far the scene had slid along it.
     int giveUps = 0;            ///< Times a target was given up on because it did not come closer however the camera turned.
+
+    // --- Distance, and what the filter made of it ---
+    DistanceBand band = DistanceBand::kMid;  ///< Which distance band the aim point was chosen for.
+    float estimatedHeightPx = 0.0f;          ///< The box height the filter believes, which sets the band.
+    float depth = 0.0f;                      ///< referenceHeight / estimated height; 1.0 at the reference size.
+    float aimFraction = 0.0f;                ///< Where the aim point sits, as a share of the box height from its top.
+    bool aimInsideHeadBand = false;          ///< The head zone put the point inside the head, not on the neck.
+    bool aimHeadTooSmall = false;            ///< The head was smaller than the detector's jitter.
+    bool aimUsedDetectedHead = false;        ///< The point came from a detected head box.
+    float leadSeconds = 0.0f;                ///< How far ahead the aim was projected, in seconds.
+    float velocityTrust = 0.0f;              ///< 0 to 1: how far the target's speed was believed for the lead.
+    float pidIntegralX = 0.0f;               ///< The PID's integral term on each axis, for diagnosing a steady offset.
+    float pidIntegralY = 0.0f;
 };
 
 /**
@@ -256,10 +293,27 @@ private:
     void endRun();
     void forgetFinger();
     FingerStep planFingerStep(int64_t nowNs, const CameraResponse& response, const Pursuit& pursuit,
-                              const PlayerInput& player, float dt) const;
+                              const PlayerInput& player, float dt);
     AimOutput moveFinger(int64_t nowNs, float dt, const Pursuit& pursuit, FingerStep step);
     AimOutput lift();
     void noteFinger();
+
+    /// Feeds the newest box of the target being followed into the filter, and reads the distance and lead from it.
+    void updateFilter(int64_t nowNs, const TrackView& body);
+
+    /// Where the target will be when a move made now takes effect, and the band the aim point is chosen for.
+    struct Prediction {
+        float x = 0.0f;
+        float y = 0.0f;
+        float height = 0.0f;
+        float velocityX = 0.0f;
+        float velocityY = 0.0f;
+        float velocityTrust = 0.0f;
+        DistanceBand band = DistanceBand::kMid;
+        float leadSeconds = 0.0f;
+    };
+    Prediction predictTarget(int64_t nowNs, const TrackView& body, float delayS) const;
+    void forgetFilter();
 
     // Keeping the aim from swinging.
     void watchForSwinging(int64_t nowNs, float dt, const Pursuit& pursuit);
@@ -295,6 +349,14 @@ private:
     CameraMotion* motion_;
     float crosshairX_ = 0.0f;
     float crosshairY_ = 0.0f;
+
+    // The distance filter for the target being followed, and the PID that closes the gap on it. Both are reset when
+    // the lock moves, because what they know is about one target.
+    DepthEkf filter_;
+    AimPid pid_;
+    int filteredId_ = -1;        ///< The target filter_ describes, or -1.
+    int64_t filterSeenNs_ = 0;   ///< The capture time of the last detection fed to filter_...
+    int64_t filterStepNs_ = 0;   ///< ...and the instant its state describes.
 
     // Snapshots of the tracker, kept as members so a step allocates nothing. Pursuit::body points into them.
     std::array<TrackView, kMaxTracks> nowViews_{};

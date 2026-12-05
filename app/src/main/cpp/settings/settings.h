@@ -90,6 +90,32 @@ struct Settings {
     bool showAnchor = true;               ///< Draw that resting area on screen.
     float anchorOpacity = 0.3f;
 
+    // --- The controller's own tuning ---
+    /**
+     * How much of the PID's integral is allowed, as a share of the finger's speed limit.
+     *
+     * The integral is what takes out a steady offset the proportional term cannot: recoil, a target walking at a fixed
+     * pace, a camera that drifts. Without it the aim settles beside the point it is steering at, and the dead zone has
+     * to be widened to hide that. 0 turns it off and gives exactly the behaviour the assist had before.
+     */
+    float aimIntegralShare = 0.18f;
+
+    /// How hard the PID's derivative brakes the approach, in rate units per unit per second of closing speed.
+    float aimDerivativeShare = 0.5f;
+
+    /**
+     * How far down a distant target's head the aim point sits, as a share of the head band from its top.
+     *
+     * 0 is the top of the head, 1 the bottom of the head band. At long range the box's own top edge is uncertain by
+     * about a pixel, so the lower part of the head is the part that is reliably measured; at short range the middle of
+     * the head is stable and is where the anatomy puts it. The default aims at the middle near and low far.
+     */
+    float aimFarHeadPosition = 0.8f;
+
+    /// Box height below which a target counts as far, and above which it counts as near. Between the two is mid.
+    float aimFarHeightPx = 55.0f;
+    float aimNearHeightPx = 110.0f;
+
     // --- App ---
     int touchBackend = static_cast<int>(TouchBackend::kAuto);
     int captureBackend = static_cast<int>(CaptureBackend::kAuto);   ///< How the screen is read; see [CaptureBackend].

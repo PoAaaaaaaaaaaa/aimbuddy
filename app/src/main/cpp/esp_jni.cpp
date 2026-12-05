@@ -121,6 +121,15 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.aim.priority = settings.aimPriority;
     config.aim.afterLanding = static_cast<aimbuddy::AfterLanding>(settings.aimAfterLanding);
     config.aim.setSwitching(static_cast<aimbuddy::Switching>(settings.aimSwitching));
+    // The controller's own tuning. The integral is what takes out a steady offset — recoil, a target walking at a fixed
+    // pace — and the derivative brakes the approach so the loop arrives instead of overshooting. Both are exposed
+    // because a game that answers slowly needs less of each than one that answers quickly.
+    config.aim.pid.integralShare = settings.aimIntegralShare;
+    config.aim.pid.derivativeShare = settings.aimDerivativeShare;
+    // The distance bands, which decide where on the body the aim point sits.
+    config.aim.depth.nearHeightPx = settings.aimNearHeightPx;
+    config.aim.depth.farHeightPx = settings.aimFarHeightPx;
+    config.aim.farHeadPosition = settings.aimFarHeadPosition;
     const aimbuddy::TouchArea touchArea = settings.touchAreaOn(displayWidth, displayHeight);
     config.aim.anchorX = touchArea.centerX;
     config.aim.anchorY = touchArea.centerY;

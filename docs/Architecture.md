@@ -132,7 +132,7 @@ The tracker is shared by the pipeline thread, the aim loop and the overlay, and 
 ## Testing
 
 - `app/src/test/native` holds the C++ tests of the parts that do no input or output: the tracker, the aim controller against a simulated game with a known camera response, camera motion, the touch merger, the detector's decoding, the colour finder, the menu's drag scroller, and the settings. Run them with `sh app/src/test/native/run.sh`.
-- `app/src/test/java` holds the Kotlin tests of the update logic, the model store and model files, the touch hints on the Home screen and the thermal limits: `./gradlew testDebugUnitTest`.
+- `app/src/test/java` holds the Kotlin tests of the update logic, the model store and model files, the touch hints on the Home screen and the launcher icon: `./gradlew testDebugUnitTest`.
 - Debug builds contain a playground (`app/src/debug`), a stand-in first-person game with a known camera gain and delay, and a few hooks into the native code that record traces. They are compiled in only for debug builds (`AIMBUDDY_DEBUG_HOOKS`).
 
 ## Where to change things

@@ -1101,6 +1101,17 @@ bool drawAimTab(Settings& s) {
     const char* switching[] = {T(Key::SwitchSticky), T(Key::SwitchBalanced), T(Key::SwitchQuick)};
     changed |= menu::Choice(T(Key::AimSwitching), &s.aimSwitching, switching, 3);
 
+    ImGui::SeparatorText(T(Key::PidTitle));
+    ImGui::TextWrapped("%s", T(Key::PidHint));
+    changed |= menu::Slider(T(Key::AimIntegral), &s.aimIntegralShare, 0.0f, 1.0f, "%.2f");
+    changed |= menu::Slider(T(Key::AimDerivative), &s.aimDerivativeShare, 0.0f, 6.0f, "%.2f");
+
+    ImGui::SeparatorText(T(Key::DistanceTitle));
+    ImGui::TextWrapped("%s", T(Key::DistanceHint));
+    changed |= menu::Slider(T(Key::AimNearHeight), &s.aimNearHeightPx, 20.0f, 600.0f, "%.0f px");
+    changed |= menu::Slider(T(Key::AimFarHeight), &s.aimFarHeightPx, 10.0f, 200.0f, "%.0f px");
+    changed |= menu::Slider(T(Key::AimFarHeadPosition), &s.aimFarHeadPosition, 0.0f, 1.0f, "%.2f");
+
     ImGui::SeparatorText(T(Key::CalibrationTitle));
     ImGui::TextWrapped("%s", T(Key::CalibrationHint));
     changed |= menu::Slider(T(Key::CameraSensitivity), &s.sceneGain, 0.2f, 6.0f, "%.2f");

@@ -349,7 +349,11 @@ int Tracker::matchPass(const int* trackIndices, int trackCount, const int* detec
     if (trackCount == 0 || detectionCount == 0) {
         return 0;
     }
-    float cost[kMaxTracks * kMaxDetections];
+    // Zeroed rather than left to be filled in. Every cell the assignment reads is written by the loop below, but a
+    // compiler cannot prove that trackCount and detectionCount stay inside the array, and warns that the array may
+    // be read uninitialised — a warning the host test build turns into a failure with -Werror. A memset of 6 KB a
+    // few times a frame is not worth an argument.
+    float cost[kMaxTracks * kMaxDetections] = {};
     for (int t = 0; t < trackCount; ++t) {
         for (int d = 0; d < detectionCount; ++d) {
             cost[t * detectionCount + d] =

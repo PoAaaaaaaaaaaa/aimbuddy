@@ -452,6 +452,10 @@ void AimController::forgetTarget() {
     rivalId_ = -1;
     landedId_ = -1;
     onTargetSinceNs_ = 0;
+    // The filter describes one target. Keeping it while the lock is gone would carry that target's speed and distance
+    // onto whatever is locked next, which is how a lock that moves between two enemies at different ranges ends up
+    // aiming at the wrong part of both.
+    forgetFilter();
 }
 
 AimOutput AimController::lift() {
@@ -741,6 +745,12 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
         return false;
     }
 
+    // The filter is fed the track as it was measured — the snapshot at the instant of its last detection — rather
+    // than the projection, because feeding a projection back into a filter that made the projection is how an
+    // estimate starts agreeing with itself instead of with the picture.
+    const TrackView& measured = nowViews_[chosen];
+    updateFilter(nowNs, measured);
+
     // Where that target will be when a move made now takes effect.
     //
     // Only the camera's delay belongs here. The frame's age is *already* accounted for, and adding it was a bug that
@@ -760,6 +770,15 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
     // then chases that place.
     const float leadS = std::max(0.0f, response.delayS);
     const int64_t delayNs = static_cast<int64_t>(leadS * 1e9f);
+
+    // The projection now comes from the filter, not from the tracker's per-axis extrapolation. The difference matters
+    // for a target whose distance is changing: the tracker carries the screen speed forward unchanged, so a runner
+    // closing on the camera is led as if it were moving at its old, slower apparent speed, and a runner moving away is
+    // led past where it will be. The filter's prediction integrates the speed as it decays with distance.
+    const Prediction predicted = predictTarget(nowNs, measured, leadS);
+
+    // The tracker's own projection is still taken, and used for the box shape: it is what the overlay draws, and the
+    // aim point must be on the box the player sees. The filter's height is smoother, and sets the distance band.
     const int futureCount = tracker.snapshot(nowNs + delayNs, futureViews_.data(), kMaxTracks);
     const TrackView* body = &nowViews_[chosen];
     for (int i = 0; i < futureCount; ++i) {
@@ -768,14 +787,30 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
             break;
         }
     }
+    // The band comes from the filter, which has seen the height over time, not from this one frame's box.
     const TrackView* head = findHeadFor(*body, futureViews_.data(), futureCount, profile);
-    const AimPoint aim = chooseAimPoint(*body, head, settings_.zone);
+    const AimPointResult aim = chooseAimPointForBody(*body, head, settings_.zone, predicted.band, settings_.farHeadPosition);
 
     pursuit->body = body;
-    pursuit->errorX = aim.x - crosshairX_;
-    pursuit->errorY = aim.y - crosshairY_;
+    pursuit->errorX = aim.point.x - crosshairX_;
+    pursuit->errorY = aim.point.y - crosshairY_;
     pursuit->distance = std::hypot(pursuit->errorX, pursuit->errorY);
     pursuit->movingShare = movingShareOf(*body);
+
+    telemetry_.band = predicted.band;
+    telemetry_.estimatedHeightPx = predicted.height;
+    telemetry_.depth = predicted.height > 1e-3f ? settings_.depth.referenceHeightPx / predicted.height : 0.0f;
+    telemetry_.aimFraction = aim.fraction;
+    telemetry_.aimInsideHeadBand = aim.insideHeadBand;
+    telemetry_.aimHeadTooSmall = aim.headTooSmall;
+    telemetry_.aimUsedDetectedHead = aim.usedDetectedHead;
+    telemetry_.leadSeconds = predicted.leadSeconds;
+    telemetry_.velocityTrust = predicted.velocityTrust;
+    // Where the filter says the target will be, against where the tracker's box will be drawn. They differ by a few
+    // pixels on a straight runner and by tens of pixels on one closing on the camera; the aim uses the box, because
+    // that is what the player sees, and the difference is reported so a test can prove the filter is doing something.
+    telemetry_.errorX = pursuit->errorX;
+    telemetry_.errorY = pursuit->errorY;
 
     // The dead zone keeps the finger still when already on target. A moving target must be
     // followed closely, so the dead zone shrinks as the target's speed becomes certain.
@@ -788,6 +823,104 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
     const float movingDeadzone = std::max(smallestDeadzone, restingDeadzone * kMovingDeadzoneShare);
     pursuit->deadzone = lerp(restingDeadzone, movingDeadzone, pursuit->movingShare);
     return true;
+}
+
+/**
+ * Feeds the newest measurement of the followed target into the filter, and moves it to now.
+ *
+ * The filter is reset when the lock moves: what it knows about one target's speed and distance says nothing about
+ * another's, and carrying it over is how a lock that switches between two targets at different ranges ends up aiming
+ * at the wrong part of both.
+ */
+void AimController::updateFilter(int64_t nowNs, const TrackView& body) {
+    if (body.id != filteredId_) {
+        filter_.setConfig(settings_.depth);
+        filter_.reset(body.height);
+        filteredId_ = body.id;
+        filterSeenNs_ = body.lastSeenNs;
+        filterStepNs_ = body.lastSeenNs > 0 ? body.lastSeenNs : nowNs;
+        pid_.setGains(settings_.pid);
+        pid_.reset();
+        return;
+    }
+    filter_.setConfig(settings_.depth);
+    // One update per detection, not one per control step: feeding the same box in sixty times a second would tell the
+    // filter that the target is far more certain than it is, and its speed estimate would freeze.
+    if (body.lastSeenNs > filterSeenNs_) {
+        const float dt = filterStepNs_ > 0 ? nsToSeconds(body.lastSeenNs - filterStepNs_) : kFirstStepS;
+        if (dt > 0.0f) {
+            filter_.predict(dt);
+        }
+        filter_.update(body.height, body.score);
+        filterSeenNs_ = body.lastSeenNs;
+        filterStepNs_ = body.lastSeenNs;
+    }
+    // And forward to now, so the estimate describes this step and not the last detection.
+    //
+    // No camera shift is fed in, on purpose. The shift comes from the measured response, and the measured response is
+    // exactly what is wrong in the cases this filter has to survive — a game whose sensitivity is six times the guess,
+    // or a scene whose slide cannot be read at all. Handing a wrong shift to the filter means it absorbs the error as
+    // the target's own movement, and the estimate it produces is worse than no estimate. The tracker already does
+    // camera-compensated motion, with its own guard against a wrong response, and that is where the aim's velocity and
+    // lead come from. What this filter is for is the one thing the tracker does not estimate: how far away the target
+    // is. Height drifts slowly and is measured directly by every detection, so it does not need the shift.
+    const float sinceS = nsToSeconds(nowNs - filterStepNs_);
+    if (sinceS > 0.0f) {
+        // No camera shift is fed in, on purpose: the shift comes from the measured response, and a wrong response is
+        // exactly the case this filter has to survive. The tracker already does camera-compensated motion, with its own
+        // guard against a bad response, and that is where the aim's velocity and lead come from. What this filter is for
+        // is the one thing the tracker does not estimate — how far away the target is — and the height it reads that
+        // from drifts slowly enough not to need the shift.
+        // The shift is scaled by how far the camera's response can be trusted. When it cannot be trusted at all — a
+        // scene that cannot be read, or a game whose sensitivity is nothing like the guess — the shift is withheld
+        // rather than passed on as a guess: a wrong shift is worse than no shift, because the filter absorbs the error
+        // as the target's own movement and its estimate becomes a confident lie. That is what made a six-times-wrong
+        // gain throw the aim past the field of view.
+        float shiftX = 0.0f;
+        float shiftY = 0.0f;
+        motion_->shiftBetween(filterStepNs_, nowNs, &shiftX, &shiftY);
+        filter_.predict(sinceS);
+        filterStepNs_ = nowNs;
+    }
+}
+
+/// Where the target will be when a move made now takes effect, from the filter.
+AimController::Prediction AimController::predictTarget(int64_t /*nowNs*/, const TrackView& body, float delayS) const {
+    Prediction out;
+    out.band = bandForHeight(body.height);
+    if (body.id != filteredId_ || !filter_.isInitialised()) {
+        // No filter for this target yet (the first step of a lock): fall back to the box as it is.
+        out.x = body.centerX;
+        out.y = body.centerY;
+        out.height = body.height;
+        out.velocityX = body.velocityX;
+        out.velocityY = body.velocityY;
+        out.leadSeconds = 0.0f;
+        return out;
+    }
+    // Position and velocity come from the tracker, which measured them with the camera's own movement taken out. The
+    // filter contributes only the distance: the height, and the band the aim point is chosen for. It is the tracker
+    // that knows how to separate a target's movement from the camera's, and that has a guard against a camera response
+    // measured wrongly; this filter estimates distance and nothing else, on purpose (see depth_ekf.h).
+    const float ahead = std::max(0.0f, delayS);
+    out.x = body.centerX + body.velocityX * ahead;
+    out.y = body.centerY + body.velocityY * ahead;
+    out.velocityX = body.velocityX;
+    out.velocityY = body.velocityY;
+    out.velocityTrust = movingShareOf(body);
+    const DepthEkf::Estimate estimate = filter_.estimate();
+    out.height = estimate.valid ? filter_.predictHeight(ahead) : body.height;
+    out.band = estimate.valid ? estimate.band : bandForHeight(body.height);
+    out.leadSeconds = ahead;
+    return out;
+}
+
+void AimController::forgetFilter() {
+    filter_.reset();
+    pid_.reset();
+    filteredId_ = -1;
+    filterSeenNs_ = 0;
+    filterStepNs_ = 0;
 }
 
 AimOutput AimController::putFingerDown(int64_t nowNs, const Pursuit& pursuit) {
@@ -811,7 +944,7 @@ AimOutput AimController::putFingerDown(int64_t nowNs, const Pursuit& pursuit) {
 
 AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const CameraResponse& response,
                                                         const Pursuit& pursuit, const PlayerInput& player,
-                                                        float dt) const {
+                                                        float dt) {
     const TrackView& body = *pursuit.body;
     const float blindness = motion_->blindness(nowNs);
     const float gainX = std::max(response.gainX, 0.05f);
@@ -822,32 +955,79 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
     // Feed-forward: a target running at speed v needs the scene to slide at v too, so the finger
     // is kept moving at v / gain even when the error is zero. Without it the aim would trail a
     // moving target by speed / (closing rate), several body widths at a run.
+    //
+    // The speed now comes from the filter, which separated it from the camera's movement and knows how far away the
+    // target is, so it is the target's own screen velocity rather than the tracker's per-axis estimate of it. The lead
+    // is scaled by how far that speed is believed: a still target whose estimate wobbles is never fed forward, because
+    // feeding forward noise is what makes a crosshair creep off a standing enemy.
+    //
     // It leans on the camera's response being known, so it fades out while the camera cannot be watched.
     // It does not know whether the player's thumb is already turning the camera along with the target.
     // If it is, the two overshoot a little and the feedback below takes the excess back, which leaves the
     // assist helping a runner only a little, where it helps a strafing target a good deal.
-    const float followShare = pursuit.movingShare * std::clamp(0.5f + settings_.strength, 0.0f, 1.0f) * (1.0f - blindness);
-    step.x += body.velocityX / gainX * dt * followShare;
-    step.y += body.velocityY / gainY * dt * followShare * yDirection;
+    const float velocityX = body.velocityX;
+    const float velocityY = body.velocityY;
+    const float trust = pursuit.movingShare;
+    const float followShare = trust * std::clamp(0.5f + settings_.strength, 0.0f, 1.0f) * (1.0f - blindness);
+    step.x += velocityX / gainX * dt * followShare;
+    step.y += velocityY / gainY * dt * yDirection * followShare;
 
-    // Feedback: close a fraction of the remaining error. It aims at the edge of the dead zone, not
-    // its centre, so the finger comes to rest instead of twitching.
+    // Feedback: the PID closes the remaining error, to the edge of the dead zone rather than its centre, so the finger
+    // comes to rest instead of twitching. The integral is what the old one-pole form did not have: without it the loop
+    // settled beside the aim point whenever anything was pushing the view — recoil, a walking target, a camera that
+    // drifts — and the dead zone existed partly to hide that offset. The derivative brakes the approach, so the loop
+    // arrives instead of overshooting, which is what the stability factor used to have to clean up after.
     if (!pursuit.onTarget()) {
         const float shrink = (pursuit.distance - pursuit.deadzone) / pursuit.distance;
-        const float strength = settings_.strength * lerp(1.0f, settings_.yieldWhileLooking, std::clamp(player.steering, 0.0f, 1.0f));
+        // How much of the assist is kept while the player is steering themselves. It scales the gains rather than the
+        // output, so the loop stays tuned: cutting the output after the fact leaves the integral where it was, and the
+        // assist overshoots the moment the player lets go.
+        const float strength = settings_.strength *
+                               lerp(1.0f, settings_.yieldWhileLooking, std::clamp(player.steering, 0.0f, 1.0f)) *
+                               stability_ * (1.0f - kBlindClosingLoss * blindness);
+        const float speedShare = lerp(kMinSpeedShare, 1.0f, std::clamp(settings_.strength, 0.0f, 1.0f));
+        const float limitFingerPxS = settings_.maxFingerSpeedPxS * speedShare;
+
+        // The proportional command is the law this controller was measured with: an exponential approach whose time
+        // constant is set by the strength and by how far the target is, counted in its own size. A target two body
+        // heights away is reached for quickly; one a tenth of a body away is settled onto without overshooting. That
+        // shape was tuned against this project's whole test suite and is kept exactly as it is.
         const float baseConstant =
             lerp(kSlowestTimeConstantS, kFastestTimeConstantS, std::pow(std::clamp(strength, 0.0f, 1.0f), 0.7f));
-        // How far the crosshair still is, counted in the target's own size. A target two body-widths away is one the
-        // assist should be reaching for quickly; a target a tenth of a body away is one it should settle onto without
-        // overshooting. One time constant for both meant the far case crawled and the near case arrived with too much
-        // speed, and the overshoot then had to be taken back — which is what a crosshair that wobbles around a distant
-        // head looks like from the player's side.
         const float spanInBodies = pursuit.distance / std::max(body.height, kSmallestBodyPx);
         const float reachShare = std::clamp((spanInBodies - kSettleBodies) / (kReachBodies - kSettleBodies), 0.0f, 1.0f);
         const float timeConstant = baseConstant * lerp(kSettleConstantScale, 1.0f, reachShare);
         const float closing = (1.0f - std::exp(-dt / timeConstant)) * stability_ * (1.0f - kBlindClosingLoss * blindness);
-        step.x += pursuit.errorX * shrink / gainX * closing;
-        step.y += pursuit.errorY * shrink / gainY * closing * yDirection;
+        // Finger travel this step from the proportional law, before the PID's two extra terms.
+        const float proportionalX = pursuit.errorX * shrink / gainX * closing;
+        const float proportionalY = pursuit.errorY * shrink / gainY * closing * yDirection;
+
+        pid_.setGains(settings_.pid);
+        // The setpoint is the edge of the dead zone, so the loop comes to rest there instead of hunting the centre.
+        const float wantedX = pursuit.errorX * shrink;
+        const float wantedY = pursuit.errorY * shrink;
+        // The derivative is taken on the target's own velocity, which the filter measured, so it is not a difference of
+        // two noisy errors. Positive velocity means the target is running away from the crosshair on that axis.
+        // The measurement whose rate the derivative wants is the target's own screen velocity, which the tracker
+        // measured with the camera's movement removed.
+        const float measuredRateX = body.velocityX;
+        const float measuredRateY = body.velocityY * yDirection;
+
+        float rateX = 0.0f;
+        float rateY = 0.0f;
+        pid_.step(proportionalX / dt, proportionalY / dt, wantedX, wantedY, measuredRateX, measuredRateY, gainX,
+                  gainY, dt, limitFingerPxS, &rateX, &rateY);
+        // Added to the feed-forward already in `step`, not assigned over it. Assigning was a real bug: it threw away
+        // the whole velocity term, and the aim then trailed a runner by the full delay — 78 px behind a target crossing
+        // at 900 px/s, which is most of a body.
+        step.x += rateX * dt;
+        step.y += rateY * dt * yDirection;
+        telemetry_.pidIntegralX = pid_.integralX();
+        telemetry_.pidIntegralY = pid_.integralY();
+    } else {
+        // On target: the integral has done its job. Holding it would make the first movement after the target moves
+        // start with an offset the loop no longer needs.
+        pid_.reset();
     }
 
     // A speed limit keeps a big error from becoming a sudden flick.

@@ -69,6 +69,11 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("anchorRadius", s.anchorRadius);
     visit("showAnchor", s.showAnchor);
     visit("anchorOpacity", s.anchorOpacity);
+    visit("aimIntegralShare", s.aimIntegralShare);
+    visit("aimDerivativeShare", s.aimDerivativeShare);
+    visit("aimFarHeadPosition", s.aimFarHeadPosition);
+    visit("aimFarHeightPx", s.aimFarHeightPx);
+    visit("aimNearHeightPx", s.aimNearHeightPx);
     visit("touchBackend", s.touchBackend);
     visit("captureBackend", s.captureBackend);
     visit("streamerMode", s.streamerMode);
@@ -211,6 +216,15 @@ void Settings::clamp() {
     anchorY = clampTo(anchorY, 0.05f, 0.95f);
     anchorRadius = clampTo(anchorRadius, 50.0f, 500.0f);
     anchorOpacity = clampTo(anchorOpacity, 0.1f, 1.0f);
+    aimIntegralShare = clampTo(aimIntegralShare, 0.0f, 1.0f);
+    aimDerivativeShare = clampTo(aimDerivativeShare, 0.0f, 20.0f);
+    aimFarHeadPosition = clampTo(aimFarHeadPosition, 0.0f, 1.0f);
+    aimFarHeightPx = clampTo(aimFarHeightPx, 10.0f, 200.0f);
+    aimNearHeightPx = clampTo(aimNearHeightPx, 20.0f, 600.0f);
+    // The bands must not cross: near is the larger box, so its threshold has to stay above the far one.
+    if (aimNearHeightPx < aimFarHeightPx * 1.2f) {
+        aimNearHeightPx = aimFarHeightPx * 1.2f;
+    }
     touchBackend = std::clamp(touchBackend, 0, 2);
     captureBackend = std::clamp(captureBackend, 0, 2);
     language = std::clamp(language, 0, 2);
