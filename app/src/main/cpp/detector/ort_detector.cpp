@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -63,34 +64,65 @@ void noteIfFailed(const OrtApi& api, OrtStatus* status, const char* what) {
 }
 
 /**
- * The QAIRT build that is actually live in this process, by version, or empty when it cannot be told.
+ * Which QAIRT is actually live in this process, and from where.
  *
- * "backend <path>" in the failure text says where QAIRT was *expected*, not what was loaded: the QNN provider resolves
- * `libQnnSystem.so` and the per-arch stub through the dynamic linker, which will happily hand back a copy from
- * `/vendor/lib64` when one is already mapped — a 2.21 build that predates the 2.28 the provider requires. That
- * measured 63 ms a frame against 1.5 ms for the 2.46 sitting in the app's own directory, with no error from either.
+ * "backend <path>" in the failure text says where QAIRT was *expected*, not what was loaded: the QNN provider
+ * resolves `libQnnSystem.so` and the per-arch stub through the dynamic linker, which hands back whatever the
+ * namespace offers — possibly a `/vendor/lib64` copy that predates the 2.28 the provider requires. Measured on this
+ * device: 63 ms a frame through the vendor copy, 1.5 ms through the app's own 2.46, with no error from either.
  *
- * Reading the version out of the loaded image rather than the path is what makes that visible: two different trees,
- * same file name, wildly different speed, and the path alone cannot tell them apart.
+ * `QnnHtp_getProperty` would be the tidy answer, but the dispatch library does not export it — a probe against this
+ * install read back nothing, so it is not used here. `dladdr` on a symbol the library does export gives the real
+ * file instead, and the version string is read out of that file: the same fact, taken from the bytes rather than
+ * from a build string the library declines to give.
  */
-std::string loadedQairtVersion() {
-    // The dispatch library is what the provider dlopens, so its init section is what actually runs.
+std::string loadedQairtIdentity() {
+    // `QnnBackend_create` is exported by the dispatch library and is the symbol the provider itself calls.
     void* library = dlopen("libQnnHtp.so", RTLD_NOW | RTLD_NOLOAD);
     if (library == nullptr) {
         return {};
     }
-    // `QnnHtp_getProperty` is the only stable read of the build string; absent on some builds, hence the fallback.
-    using GetProperty = const char* (*)(const char*, const char*);
-    auto getProperty = reinterpret_cast<GetProperty>(dlsym(library, "QnnHtp_getProperty"));
-    std::string version;
-    if (getProperty != nullptr) {
-        const char* text = getProperty("backend/build/version", nullptr);
-        if (text != nullptr) {
-            version = text;
+    std::string identity;
+    Dl_info info{};
+    if (dladdr(dlsym(library, "QnnBackend_create"), &info) != 0 && info.dli_fname != nullptr) {
+        identity = info.dli_fname;
+        // Find the build string in the file. QAIRT writes it as `v2.46.0.260424121129`, and it sits far from the
+        // start — past 400 KB in the library on this device — so the whole file is read rather than a fixed
+        // prefix. This runs once, on the failure path, and the file is at most a few tens of megabytes.
+        FILE* file = std::fopen(info.dli_fname, "rb");
+        if (file != nullptr) {
+            std::string bytes;
+            char chunk[1 << 16];
+            size_t got;
+            while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) {
+                bytes.append(chunk, got);
+            }
+            std::fclose(file);
+            // `v<digits>.<digits>.<digits>` is the shape. QAIRT appends more — `v2.46.0` carries a fourth group —
+            // so the scan takes digit groups until it runs out and requires only that there are at least two dots.
+            // That minimum is what rejects `v2.metadata`, which appears in this same file.
+            for (size_t i = 0; i + 8 < bytes.size(); ++i) {
+                if (bytes[i] != 'v' || !std::isdigit(static_cast<unsigned char>(bytes[i + 1]))) {
+                    continue;
+                }
+                size_t end = i + 1;
+                int dots = 0;
+                while (end < bytes.size() && (std::isdigit(static_cast<unsigned char>(bytes[end])) || bytes[end] == '.')) {
+                    if (bytes[end] == '.') {
+                        ++dots;
+                    }
+                    ++end;
+                }
+                if (dots >= 2 && end - i > 5) {
+                    identity += " / ";
+                    identity.append(bytes, i, end - i);
+                    break;
+                }
+            }
         }
     }
     dlclose(library);
-    return version;
+    return identity;
 }
 
 /**
@@ -124,9 +156,15 @@ const char* dspChannelState() {
     state.clear();
 
     // The remote processor the NPU lives on. Its name differs between SoCs, so the entry is matched by name.
+    //
+    // On a stock device this directory is labelled `vendor_sysfs_ssr` and is not readable by an untrusted app, so
+    // the read usually fails here and the line says so rather than reporting a state it never saw: "unreadable"
+    // means the app is not allowed to look, not that the DSP is down. Confirming the DSP needs `cat
+    // /sys/class/remoteproc/remoteproc3/state` as root, which is a different question from the one this report
+    // answers.
     static const char* kRemoteprocRoot = "/sys/class/remoteproc";
     DIR* dir = opendir(kRemoteprocRoot);
-    std::string cdsp = "cdsp state unknown";
+    std::string cdsp = dir == nullptr ? "cdsp state unreadable (SELinux)" : "cdsp state unknown";
     if (dir != nullptr) {
         while (dirent* entry = readdir(dir)) {
             const std::string name = entry->d_name;
@@ -139,7 +177,8 @@ const char* dspChannelState() {
                 continue;
             }
             const std::string running = readFirstLine(path + "/state");
-            cdsp = "cdsp " + (running.empty() ? std::string("?") : running);
+            // An entry that matched but whose state will not read is still a "cannot see", not a state of its own.
+            cdsp = running.empty() ? "cdsp state unreadable (SELinux)" : "cdsp " + running;
             break;
         }
         closedir(dir);
@@ -254,11 +293,11 @@ bool OrtDetector::confirmNpuByTiming() {
         // look alike from here — a path this process cannot read, a loader that never saw it, and a graph the DSP
         // refused to compile.
         char reason[512] = {};
-        const std::string loaded = loadedQairtVersion();
+        const std::string loaded = loadedQairtIdentity();
         std::snprintf(reason, sizeof(reason),
                       "the DSP accepted no part of the graph (%.1f ms a frame); backend %s (%s); ADSP_LIBRARY_PATH %s; %s",
                       median, (nativeLibraryDir() + "/" + kQnnBackendLibrary).c_str(),
-                      loaded.empty() ? "version unknown" : loaded.c_str(),
+                      loaded.empty() ? "identity unknown" : loaded.c_str(),
                       std::getenv("ADSP_LIBRARY_PATH") != nullptr ? std::getenv("ADSP_LIBRARY_PATH") : "(unset)",
                       dspChannelState());
         npuUnavailableReason_ = reason;
@@ -360,8 +399,23 @@ bool OrtDetector::configureQnn() {
     // and never opened `/dev/adsprpc-smd` — the dependency lookup, not the DSP, is what was missing.
     //
     // Loading them here by absolute path settles both problems: a library already resident is what the linker
-    // returns for the plain name afterwards, so the vendor tree cannot win and the lookup cannot fail. Verified:
-    // after this loop, all four plain-name `dlopen` calls return the same handles as the absolute-path ones (4/4).
+    // returns for the plain name afterwards, so the vendor tree cannot win and the lookup cannot fail.
+    //
+    // FastRPC comes first, for a reason the loader stated outright once the stub was given a line to fail on:
+    //
+    //   libQnnHtpV75Stub.so did not open: dlopen failed: library "libcdsprpc.so" not found:
+    //   needed by .../libQnnHtpV75Stub.so in namespace clns-9
+    //
+    // The stub's NEEDED lookup runs inside the app's classloader namespace, whose search path has no /vendor/lib64 —
+    // so the one library that makes the DSP reachable was invisible, and no amount of loading the app's own QAIRT
+    // could fix that. `libcdsprpc.so` lives only in /vendor/lib64, and an absolute-path dlopen does not consult the
+    // namespace search path, so opening it by path first is what lets the stub's own lookup succeed afterwards.
+    // The manifest names it too (<uses-native-library>), which is the supported way; this is the belt to that
+    // braces, and covers an install whose manifest predates that line.
+    const char* kVendorFastRpc = "/vendor/lib64/libcdsprpc.so";
+    if (access(kVendorFastRpc, R_OK) == 0 && dlopen(kVendorFastRpc, RTLD_NOW | RTLD_GLOBAL) == nullptr) {
+        LOGW("%s did not open: %s", kVendorFastRpc, dlerror());
+    }
     for (const char* name : {"libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtpV75Stub.so", "libQnnHtp.so"}) {
         const std::string path = dir + "/" + name;
         // `access`, not `fileExists`: the latter goes through `stat`, which fails as a whole when any directory on
@@ -449,7 +503,7 @@ bool OrtDetector::createSession(const std::string& modelPath, bool useNpu) {
             }
             const QnnOption qnn[] = {
                 {"backend_path", backend.c_str()},
-                {"htp_arch", "75"},
+                {kHtpArchKey, "75"},
                 {kSocModelKey, socText.c_str()},
                 {kFp16Key, "0"},
                 // Let the provider pick the fastest layout for the DSP, once, at the cost of a slower first session.

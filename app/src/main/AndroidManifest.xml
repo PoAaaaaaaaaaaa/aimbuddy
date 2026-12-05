@@ -62,6 +62,26 @@
         <uses-native-library android:name="libOpenCL-car.so" android:required="false"/>
         <uses-native-library android:name="libvndksupport.so" android:required="false"/>
 
+        <!--
+          The FastRPC client library, without which the Hexagon DSP cannot be reached at all.
+
+          `libQnnHtpV75Stub.so` — the bridge that ships the QAIRT skeleton to the DSP — lists libcdsprpc.so as a
+          NEEDED entry, and that library exists only in /vendor/lib64. An app process resolves its native
+          dependencies inside a classloader namespace (`clns-N`) whose search path does not include /vendor/lib64,
+          so the stub fails to load and QAIRT quietly falls back to the CPU:
+
+              libQnnHtpV75Stub.so did not open: dlopen failed: library "libcdsprpc.so" not found:
+              needed by .../libQnnHtpV75Stub.so in namespace clns-9
+
+          Naming it here is what makes it visible to that namespace. Without this line the QNN provider loads,
+          declines every node, and the model runs at CPU speed while reporting "NPU" or, after the timing probe
+          was added, "the DSP accepted no part of the graph" — a symptom several fixes chased before this cause
+          was found.
+
+          Not required: the app still installs and runs (on the CPU) where FastRPC is absent.
+        -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -225,14 +225,56 @@ for (const char* name : {"libQnnSystem.so", "libQnnHtpPrepare.so",
 2. **`ADSP_LIBRARY_PATH` 只留 app 目录**，去掉 vendor 回退路径——DSP 侧 skel 也是同名双份。
 3. **`dspChannelState()` 改用 `access()`**。原来 `stat()+S_ISREG` 在路径链有不可读目录时整个失败，
    把"在但读不到"和"根本不在"混成一句 UNREADABLE，正好抹掉它本该提供的信息。
-4. **失败文本加上实际加载的 QAIRT 版本**（`loadedQairtVersion()`）。
+4. **失败文本加上实际加载的 QAIRT 版本**（`loadedQairtIdentity()`）。
    原来只报 `backend <路径>`，而路径是"期望的"、不是"加载的"——这次排查最耗时的就是分不清这两者。
 
-**没能坐实的一点**：app 是 Android 应用进程，有独立的 linker namespace，我在 root shell 里
-无法完全复现它的命名空间。上面 1.5 ms 的结果是用 app 的真实库、真实绝对路径、无任何环境变量跑出来的，
-但宿主是普通可执行文件而非 app 进程。所以这条修复的依据是
-"app 进程的 maps 缺依赖 + 裸名字查找不进 nativeLibraryDir"这个观测链条，
-而不是"在 app 里跑到了 1.5 ms"——后者还要装包实测一次才算数。
+### 修掉的第五个 bug：`libcdsprpc.so` 在 app 的 namespace 里看不见
+
+上面那个修复装包之后**只成功了一半**。进程 maps 从
+「只有 `libQnnHtp.so`」变成了「`libQnnHtp.so` + `libQnnHtpPrepare.so` + `libQnnSystem.so`」——
+预加载确实生效了。但 `libQnnHtpV75Stub.so` 仍然不在，DSP 设备仍然没打开。
+
+**loader 自己给出了答案。** 因为预加载会给每个失败项打一行日志，这次它终于说了话：
+
+```
+libQnnHtpV75Stub.so did not open: dlopen failed: library "libcdsprpc.so" not found:
+needed by .../libQnnHtpV75Stub.so in namespace clns-9
+```
+
+三件事一起说明白了：
+
+- Stub 缺的是 **`libcdsprpc.so`**（FastRPC 用户态库），不是 QAIRT 自己的东西
+- 那个库全系统只在 `/vendor/lib64` 有
+- 查找发生在 **`clns-9`** —— ART 为 apk 动态建的 classloader namespace，它的搜索路径不含 `/vendor/lib64`
+
+**为什么之前的测试全都没发现**：我在 shell 里跑的每一个探针——包括切到 app 的 uid 10387 跑的——
+`dlopen("libcdsprpc.so")` 都成功。因为 shell 进程用的是 `namespace.default`，看得见 vendor；
+`clns-9` 是运行时为 apk 建的，shell 里造不出来。这一度让我以为是文件、权限或依赖的问题，
+来回验证了三轮，其实都不对。
+
+**修法两处，一正一辅**：
+
+```xml
+<!-- AndroidManifest.xml，正解：把该库显式挂进 app 的 namespace -->
+<uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+```
+
+```cpp
+// configureQnn()，兜底：绝对路径 dlopen 不查 namespace 搜索路径
+dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW | RTLD_GLOBAL);
+```
+
+`uses-native-library` 是 Android 的标准机制，也是这件事该用的工具——文件里原本就有
+`libOpenCL.so` 等四条同样的声明，只是漏了 FastRPC 这一条。绝对路径加载是保险，
+覆盖那些 manifest 还没更新的安装。
+
+**不能**把 `libcdsprpc.so` 拷进 app 目录：它自己 NEEDED 12 个库
+（`libhidlbase`、`libutils`、`libcutils`、`vendor.qti.hardware.dsp@1.0`、`libvmmem`…），
+全是 vendor HAL，拷进去会连带一片且版本对不上。
+
+**同样修掉的诊断问题**：`cdsp state unknown` 在 app 里其实永远是"读不到"——
+`/sys/class/remoteproc` 的标签是 `vendor_sysfs_ssr`，`untrusted_app` 没有读权限。
+现在它直说 `cdsp state unreadable (SELinux)`，不再假装自己查过一个它根本没看到的状态。
 
 ---
 
