@@ -173,57 +173,66 @@ bool OrtDetector::confirmNpuByTiming() {
 
 旧版在第二行必然误判成 CPU。
 
-### 修掉的第四个 bug：`soc_model` 写成了 57，而这台机器是 577
+### 修掉的第四个 bug：app 进程里 QAIRT 的依赖根本没加载起来
 
-这是本轮探测确认的**真实根因**，也是此前三次修复之后仍然报
-`the DSP accepted no part of the graph` 的原因。
+这才是三次修复之后仍然报 `the DSP accepted no part of the graph` 的原因。
 
-**证据链**（均在本机实测）：
+**先说一个被推翻的结论。** 上一轮我把 `soc_model` 硬编码成 `57`（真值 `577`）判成根因。
+方向是对的——它确实是 bug，也确实修了——但**它不是这次的病因**：改成读设备值之后，
+耗时纹丝不动。下面才是。
 
-| 检查项 | 实测值 | 说明 |
-|---|---|---|
-| `/sys/devices/soc0/soc_id` | `577` | SM8650 / PINEAPPLEP / chip_family `0x8a` |
-| `ro.soc.model` | `SM8650` | 骁龙 8 Gen 3，HTP 为 V75 |
-| `htp_arch` 硬编码 | `75` | ✅ 正确 |
-| `soc_model` 硬编码 | **`57`** | ❌ 少了末位 |
-| 已装 QAIRT | `v2.46.0.260424121129` | ✅ 完整，`libQnnHtpV75Skel.so` 等 6 个库齐全 |
-| vendor QAIRT | `v2.21.0.240401120655` | 太旧，只能当干扰源 |
-| CDSP | `remoteproc3` / `cdsp.mdt` / `running` | ✅ DSP 本身是活的 |
+**决定性观测。** 让 app 加载模型并失败，然后立刻读它的内存映射：
 
-**为什么症状长这样**：`soc_model` 不是"芯片系列号"，而是内核发布在 `soc_id` 里的那个整数，
-provider 会把它原样交给 DSP，让 skel 选择**这一颗**芯片的内核集合。给错了不会报错——
-backend 照常加载、图照常编译，只是为一个不存在的设备编译，于是每个 node 都 validate 失败。
-这恰好就是 `accepted no part of the graph` 的字面意思。
-
-**修法**：不再假设，改为从设备读。
-
-```cpp
-int deviceSocModel() {
-    // /sys/devices/soc0/soc_id，回退 /sys/devices/system/soc/soc0/id
-    // 严格解析：值本身不许有尾巴，但前后的空白忽略
-    // 读不到返回 0 —— 让 provider 自己探测，胜过塞一个别人的号码
-}
+```
+mapped:  .../lib/arm64/libQnnHtp.so          ← 加载了
+mapped:  .../lib/arm64/libonnxruntime.so     ← 加载了
+mapped:  libQnnSystem.so                     ← 没有
+mapped:  libQnnHtpV75Stub.so                 ← 没有
+open fd: (空)                                ← /dev/adsprpc-smd 从未打开
 ```
 
-配套两处：
+`libQnnHtp.so` 在，但**它的依赖一个都没在**，DSP 设备也从没被打开过。
 
-1. **`ADSP_LIBRARY_PATH` 只放 app 目录**，去掉 `/vendor/lib64`、`/vendor/lib/rfsa/adsp` 等回退路径。
-   原来那样写是把 v2.46 放前面、v2.21 放后面，但 FastRPC 是按目录顺序解析的，
-   只要名字两边都有就仍有被 v2.21 抢走的机会。把 vendor 目录整个移出路径，
-   版本问题从"不太可能发生"变成"不可能发生"。真正必须来自 vendor 的库
-   （`libadsprpc` 等）是动态链接依赖，不走这条环境变量，所以不损失什么。
-2. **读不到 SoC 时省略该选项**，而不是发一个空字符串——空值会被 provider 当成非法型号。
+**为什么**：`readelf -d libQnnHtp.so` 的 NEEDED 只有 `libc/libm/libdl/liblog`——
+它对 `libQnnSystem.so` 和 `libQnnHtpV75Stub.so` 是**运行时按裸名字 dlopen** 的。
+Android 应用进程的 linker namespace 不包含 app 自己的 `nativeLibraryDir`，
+于是这两个查找要么失败，要么落到 `/vendor/lib64` 的 v2.21（低于 QNN provider 要求的 2.28）。
+两种结局一样：backend 起不来 → provider 拒绝所有节点 → 图落 CPU → 报"没接受任何部分"。
 
-**顺带修的诊断 bug**：`dspChannelState()` 里 `fileExists()` 用的是 `stat()+S_ISREG`，
-在 Android 上路径链里有不可读目录时整个 `stat` 就失败，于是"文件在但读不到"和"文件不在"
-被混成一句 UNREADABLE。对一个专门用来区分故障原因的函数来说，这正好把信息抹掉了。
-现在用 `access(F_OK)` 分开报 `MISSING` 和 `present but UNREADABLE`。
+**实测对照**（同一个 `m.onnx`，同一套选项，只换 `backend_path`）：
 
-**另外记一笔**：`com.aimbuddy.debug` 进程实测被 SELinux 挡了两次——
-`avc: denied { read } ... name="remoteproc"` 和 `name="sku"`。
-所以 app 侧看到的 `cdsp state unknown` 有可能是权限造成的假象，不能单独当作"DSP 挂了"的证据。
-`remoteproc` 那个路径（`u:object_r:vendor_sysfs_ssr:s0`）没有给 `untrusted_app` 放行，
-这次没有去改 `sepolicy`——按上面的证据链，DSP 侧本身是健康的，改它没有必要。
+| `backend_path` | QAIRT | 耗时 | 实际在跑 |
+|---|---|---|---|
+| `/vendor/lib64` | 2.21 | **63.0 ms** | CPU |
+| app 自己的目录 | 2.46 | **1.5 ms** | DSP ✅ |
+
+**修法**：在 provider 开口之前，用绝对路径把这几份库先映射进本进程。
+已映射的库就是链接器之后对裸名字返回的那一份，所以 vendor 抢不走，查找也不会落空。
+实测：这一步之后 4 个裸名字 dlopen 全部返回与绝对路径相同的 handle（4/4）。
+
+```cpp
+for (const char* name : {"libQnnSystem.so", "libQnnHtpPrepare.so",
+                         "libQnnHtpV75Stub.so", "libQnnHtp.so"}) {
+    dlopen((dir + "/" + name).c_str(), RTLD_NOW | RTLD_GLOBAL);
+}
+// libQnnHtpV75Skel.so 故意不在列表里：它是 FastRPC 推给 DSP 的 Hexagon 镜像，本进程从不 dlopen 它。
+```
+
+**同一轮里一起修的：**
+
+1. **`soc_model` 改为从 `/sys/devices/soc0/soc_id` 读**。它不是根因，但 `57` 确实是错的，
+   换台机器就是真故障。读不到就省略该选项，让 provider 自己探测。
+2. **`ADSP_LIBRARY_PATH` 只留 app 目录**，去掉 vendor 回退路径——DSP 侧 skel 也是同名双份。
+3. **`dspChannelState()` 改用 `access()`**。原来 `stat()+S_ISREG` 在路径链有不可读目录时整个失败，
+   把"在但读不到"和"根本不在"混成一句 UNREADABLE，正好抹掉它本该提供的信息。
+4. **失败文本加上实际加载的 QAIRT 版本**（`loadedQairtVersion()`）。
+   原来只报 `backend <路径>`，而路径是"期望的"、不是"加载的"——这次排查最耗时的就是分不清这两者。
+
+**没能坐实的一点**：app 是 Android 应用进程，有独立的 linker namespace，我在 root shell 里
+无法完全复现它的命名空间。上面 1.5 ms 的结果是用 app 的真实库、真实绝对路径、无任何环境变量跑出来的，
+但宿主是普通可执行文件而非 app 进程。所以这条修复的依据是
+"app 进程的 maps 缺依赖 + 裸名字查找不进 nativeLibraryDir"这个观测链条，
+而不是"在 app 里跑到了 1.5 ms"——后者还要装包实测一次才算数。
 
 ---
 

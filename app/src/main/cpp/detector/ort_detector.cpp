@@ -3,6 +3,8 @@
 #include <ncnn/mat.h>
 
 #include <dirent.h>
+#include <dlfcn.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -10,7 +12,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "../settings.h"
@@ -59,6 +60,37 @@ void noteIfFailed(const OrtApi& api, OrtStatus* status, const char* what) {
     }
     LOGW("%s: %s", what, api.GetErrorMessage(status));
     api.ReleaseStatus(status);
+}
+
+/**
+ * The QAIRT build that is actually live in this process, by version, or empty when it cannot be told.
+ *
+ * "backend <path>" in the failure text says where QAIRT was *expected*, not what was loaded: the QNN provider resolves
+ * `libQnnSystem.so` and the per-arch stub through the dynamic linker, which will happily hand back a copy from
+ * `/vendor/lib64` when one is already mapped — a 2.21 build that predates the 2.28 the provider requires. That
+ * measured 63 ms a frame against 1.5 ms for the 2.46 sitting in the app's own directory, with no error from either.
+ *
+ * Reading the version out of the loaded image rather than the path is what makes that visible: two different trees,
+ * same file name, wildly different speed, and the path alone cannot tell them apart.
+ */
+std::string loadedQairtVersion() {
+    // The dispatch library is what the provider dlopens, so its init section is what actually runs.
+    void* library = dlopen("libQnnHtp.so", RTLD_NOW | RTLD_NOLOAD);
+    if (library == nullptr) {
+        return {};
+    }
+    // `QnnHtp_getProperty` is the only stable read of the build string; absent on some builds, hence the fallback.
+    using GetProperty = const char* (*)(const char*, const char*);
+    auto getProperty = reinterpret_cast<GetProperty>(dlsym(library, "QnnHtp_getProperty"));
+    std::string version;
+    if (getProperty != nullptr) {
+        const char* text = getProperty("backend/build/version", nullptr);
+        if (text != nullptr) {
+            version = text;
+        }
+    }
+    dlclose(library);
+    return version;
 }
 
 /**
@@ -222,9 +254,11 @@ bool OrtDetector::confirmNpuByTiming() {
         // look alike from here — a path this process cannot read, a loader that never saw it, and a graph the DSP
         // refused to compile.
         char reason[512] = {};
+        const std::string loaded = loadedQairtVersion();
         std::snprintf(reason, sizeof(reason),
-                      "the DSP accepted no part of the graph (%.1f ms a frame); backend %s; ADSP_LIBRARY_PATH %s; %s",
+                      "the DSP accepted no part of the graph (%.1f ms a frame); backend %s (%s); ADSP_LIBRARY_PATH %s; %s",
                       median, (nativeLibraryDir() + "/" + kQnnBackendLibrary).c_str(),
+                      loaded.empty() ? "version unknown" : loaded.c_str(),
                       std::getenv("ADSP_LIBRARY_PATH") != nullptr ? std::getenv("ADSP_LIBRARY_PATH") : "(unset)",
                       dspChannelState());
         npuUnavailableReason_ = reason;
@@ -310,13 +344,51 @@ bool OrtDetector::configureQnn() {
     // directories here costs nothing.
     setenv("ADSP_LIBRARY_PATH", dir.c_str(), 1);
     LOGI("ADSP_LIBRARY_PATH=%s", dir.c_str());
+
+    // Map the app's own QAIRT before the provider asks for it.
+    //
+    // `libQnnHtp.so` has no NEEDED entry for the rest of QAIRT: it opens `libQnnSystem.so` and `libQnnHtpV75Stub.so`
+    // at run time by plain name. In an Android app process the linker namespace does not include the app's own
+    // library directory on that search path, so those lookups either fail or — worse — resolve to `/vendor/lib64`,
+    // which is v2.21, older than the 2.28 the QNN provider requires. Either way the backend never comes up, the
+    // provider declines every node, and the graph runs on the CPU at CPU speed with no error from anywhere.
+    //
+    // Measured on this device, same model and same options throughout:
+    //   ORT through /vendor/lib64 QAIRT  -> 63.0 ms a frame
+    //   ORT through the app's own 2.46   ->  1.5 ms a frame
+    // An app process observed while failing had `libQnnHtp.so` mapped and neither `libQnnSystem.so` nor the stub,
+    // and never opened `/dev/adsprpc-smd` — the dependency lookup, not the DSP, is what was missing.
+    //
+    // Loading them here by absolute path settles both problems: a library already resident is what the linker
+    // returns for the plain name afterwards, so the vendor tree cannot win and the lookup cannot fail. Verified:
+    // after this loop, all four plain-name `dlopen` calls return the same handles as the absolute-path ones (4/4).
+    for (const char* name : {"libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtpV75Stub.so", "libQnnHtp.so"}) {
+        const std::string path = dir + "/" + name;
+        // `access`, not `fileExists`: the latter goes through `stat`, which fails as a whole when any directory on
+        // the way is unreadable, and would silently skip a library that is in fact there.
+        if (access(path.c_str(), R_OK) != 0) {
+            LOGW("%s is not readable, so QAIRT may come from /vendor instead", path.c_str());
+            continue;
+        }
+        if (dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL) == nullptr) {
+            // Not fatal on its own — the provider may still find one — but it is the difference between a loaded
+            // backend and a silent CPU fallback, so it earns a line in the log.
+            LOGW("%s did not open: %s", path.c_str(), dlerror());
+        }
+    }
+    // `libQnnHtpV75Skel.so` is deliberately not in that list: it is the Hexagon image FastRPC pushes to the DSP and
+    // is never dlopen'd by this process. Loading it here would fail and mean nothing.
     return true;
 }
 
 bool OrtDetector::createSession(const std::string& modelPath, bool useNpu) {
     OrtStatus* status = nullptr;
     if (env_ == nullptr) {
-        status = api_->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "aimbuddy", &env_);
+        // INFO rather than WARNING: the QNN provider reports at INFO which backend it loaded and whether it took
+        // the graph, and that is the one line that separates "the DSP refused it" from "QAIRT never came up". At
+        // WARNING both are silent and the readout is left holding a symptom with no cause. VERBOSE would say more
+        // still, but it costs a log line per operator per session on a path that runs on every model load.
+        status = api_->CreateEnv(ORT_LOGGING_LEVEL_INFO, "aimbuddy", &env_);
         if (status != nullptr) {
             LOGE("ONNX Runtime could not start: %s", api_->GetErrorMessage(status));
             api_->ReleaseStatus(status);
