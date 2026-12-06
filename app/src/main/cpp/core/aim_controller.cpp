@@ -840,6 +840,10 @@ void AimController::updateFilter(int64_t nowNs, const TrackView& body) {
         filterSeenNs_ = body.lastSeenNs;
         filterStepNs_ = body.lastSeenNs > 0 ? body.lastSeenNs : nowNs;
         pid_.setGains(settings_.pid);
+        // The adapter eases from wherever the gains were, so it has to start at the tuning it is adapting, not at zero:
+        // easing up from zero would spend the first steps with no brake at all and hold the integral at nothing.
+        tuner_.setFloor(settings_.pid);
+        activeGains_ = settings_.pid;
         pid_.reset();
         return;
     }
@@ -1002,7 +1006,31 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
         const float proportionalX = pursuit.errorX * shrink / gainX * closing;
         const float proportionalY = pursuit.errorY * shrink / gainY * closing * yDirection;
 
-        pid_.setGains(settings_.pid);
+        // The PID's two gains. Unless the player has turned the adapter off, they are worked out from the loop itself:
+        // its dead time (how long the game takes to answer plus how old the picture is), how violently the target is
+        // being dragged about, how well the camera's answer is known, and how calm the loop has been. That is the whole
+        // of what used to be two sliders — see core/auto_tune.h. With it off, `settings_.pid` is used exactly as given.
+        PidGains gains = settings_.pid;
+        if (settings_.autoTune) {
+            AutoTuneInput tune;
+            // The loop's dead time: how long the game takes to answer a finger move, plus how old the picture behind
+            // the boxes already was when it was taken. This is the number neither the player nor the game ever says.
+            tune.loopDelayS = std::max(0.0f, response.delayS) + frameAgeS_;
+            // Whether the target is running, counted in its own body heights so a distant target counts the same as a
+            // near one. A still target gets no brake: with nothing pushing the view, a brake only slows the arrival.
+            tune.targetSpeedBodiesPerS = std::hypot(body.velocityX, body.velocityY) / std::max(body.height, kSmallestBodyPx);
+            tune.cameraConfidence = motion_->confidence();
+            tune.stability = stability_;
+            const AutoTuneOutput tuned = tuner_.step(tune, activeGains_, dt);
+            activeGains_ = tuned.gains;
+            gains = tuned.gains;
+            telemetry_.tunedIntegralShare = gains.integralShare;
+            telemetry_.tunedDerivativeShare = gains.derivativeShare;
+            telemetry_.tunedLoopDelayS = tuned.loopDelayS;
+            telemetry_.tunedDisturbance = tune.targetSpeedBodiesPerS;
+            telemetry_.tunedConfidenceScale = tuned.confidenceScale;
+        }
+        pid_.setGains(gains);
         // The setpoint is the edge of the dead zone, so the loop comes to rest there instead of hunting the centre.
         const float wantedX = pursuit.errorX * shrink;
         const float wantedY = pursuit.errorY * shrink;

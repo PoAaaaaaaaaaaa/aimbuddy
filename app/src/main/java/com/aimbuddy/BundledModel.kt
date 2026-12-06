@@ -128,6 +128,25 @@ object BundledModels {
                     "471f4546c553d3e0e97f2f27913acbcc8c08204f5eedd447992567e0ef1760bf"),
             ),
         ),
+        BundledModel(
+            id = "valorant-v12",
+            title = "Valorant V12",
+            description = "yolo26s trained on 620 Valorant frames at 384 px, run on the NPU. Class 0 is an enemy to track; the enemy head, the crosshair and a teammate are classes of their own and are left alone.",
+            author = "PoA",
+            version = 1,
+            inputSize = 384,
+            // Four classes here, not two: the export separates the enemy's head and the game's crosshair from the
+            // body, so `coveredByIgnored` can drop a box that sits on a crosshair without needing a colour rule.
+            // Listed after V11 on purpose — `register` makes a bundled model active only when nothing else can be
+            // used, so the first entry stays the one a fresh install starts on.
+            roles = listOf("body", "ignore", "ignore", "ignore"),
+            files = listOf(
+                BundledFile("models/valorant-v12/model.onnx", "model.onnx", 19089527L,
+                    "4e873a1b336e87185ae4101342842e860b5a50c33edb8ba21e1eaa48daac19a2"),
+                BundledFile("models/valorant-v12/model.json", "model.json", 451L,
+                    "813b7594ed3218287ec2bc9e6f3c2c511249ae705989def781eb677440c9aad7"),
+            ),
+        ),
     )
 
     /**

@@ -66,6 +66,26 @@ struct PidGains {
      * the brake into a second driver; 0.5 is where it takes about a tenth of a second off the settling time on a still
      * target and improves the RMS on a moving one, with no overshoot. Measured, not chosen.
      */
+    /**
+     * Whether the brake is allowed to work at all.
+     *
+     * The *size* of it is worked out per step by `core/auto_tune.h` from the loop's dead time, the target's speed and
+     * how well the camera's answer is known; this is only the switch. It exists because the measured optimum for the
+     * brake is 0.5 on a moving target and 0 on a still one, and one number cannot be both, so the value below is the
+     * size the adapter scales from rather than the size used.
+     */
+    bool derivative = true;
+
+    /**
+     * The brake the loop is given for a moving target on a game that answers at reference speed: 0.5, measured — the
+     * figure `core/auto_tune.h` scales from, not the figure a caller who has not opted into the adapter gets.
+     *
+     * It reads 0 here, and that is not an oversight. Every gain in this struct was measured with the defaults of this
+     * file, so the suite's baseline is a loop with no brake at all, and a dozen of those tests — how a runner is led, how
+     * the camera is calibrated while the player turns it — are only valid against that baseline: turning the brake on by
+     * default moved them by up to a factor of four. The switch above is what turns the measured 0.5 on, and the adapter
+     * is what applies it only where `aim_pid.h` says it belongs.
+     */
     float derivativeShare = 0.0f;
 
     /// Time constant of the low-pass on the derivative, in seconds. A raw difference of two noisy measurements is
@@ -126,7 +146,7 @@ public:
         // it unstable, because a term that pushes the same way the measurement is already moving adds to the motion
         // instead of resisting it. `measurementRate` is how fast the thing being measured is running away from the
         // setpoint, so the brake is *against* it.
-        const float braking = std::clamp(-gains_.derivativeShare * derivative_, -bound, bound);
+        const float braking = gains_.derivative ? std::clamp(-gains_.derivativeShare * derivative_, -bound, bound) : 0.0f;
 
         // Conditional integration: the integral only grows while the output is not already pinned in that direction.
         const float ceiling = std::max(bound * std::clamp(gains_.integralShare, 0.0f, 1.0f), 0.0f);

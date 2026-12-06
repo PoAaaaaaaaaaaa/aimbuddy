@@ -71,6 +71,7 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("anchorOpacity", s.anchorOpacity);
     visit("aimIntegralShare", s.aimIntegralShare);
     visit("aimDerivativeShare", s.aimDerivativeShare);
+    visit("aimAutoTune", s.aimAutoTune);
     visit("aimFarHeadPosition", s.aimFarHeadPosition);
     visit("aimFarHeightPx", s.aimFarHeightPx);
     visit("aimNearHeightPx", s.aimNearHeightPx);

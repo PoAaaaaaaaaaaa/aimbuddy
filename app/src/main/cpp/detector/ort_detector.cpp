@@ -804,7 +804,19 @@ bool OrtDetector::run(int slot) {
     }
     Slot& target = slots_[slot];
     const int size = inputWriter_.spec().size;
-    const int64_t shape[4] = {1, size, size, 3};
+    // The shape must match the layout the model declared and the writer fills. It used to be
+    // `{1, size, size, 3}` unconditionally, which is only right for an interleaved (NHWC) model: a
+    // planar (NCHW) model — every standard `yolo export format=onnx` — was handed a tensor whose
+    // declared shape disagreed with its own, so ONNX Runtime refused the run with
+    // "Got invalid dimensions for input ... index: 1 Got: 384 Expected: 3". readInputShape() already
+    // accepts both layouts, so this is the one place that has to follow what it found.
+    const bool planar = inputWriter_.spec().layout == PixelLayout::kPlanar;
+    int64_t shape[4] = {1, size, size, 3};
+    if (planar) {
+        shape[1] = 3;
+        shape[2] = size;
+        shape[3] = size;
+    }
     // The wrapper around `target.input` is built once and kept. It holds a pointer into the vector, so it is remade
     // only when the vector's size changed — which is at load, since the model fixes the input size. Every frame after
     // that reuses it, and the release that used to follow each run is gone with it.

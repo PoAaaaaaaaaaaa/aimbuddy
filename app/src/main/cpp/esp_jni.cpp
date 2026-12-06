@@ -126,6 +126,9 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     // because a game that answers slowly needs less of each than one that answers quickly.
     config.aim.pid.integralShare = settings.aimIntegralShare;
     config.aim.pid.derivativeShare = settings.aimDerivativeShare;
+    // Unless the player pinned them, the loop works these two out for itself from the delay it measures — which is the
+    // difference between an aim that holds a fast game and one that swings across a slow one. See core/auto_tune.h.
+    config.aim.autoTune = settings.aimAutoTune;
     // The distance bands, which decide where on the body the aim point sits.
     config.aim.depth.nearHeightPx = settings.aimNearHeightPx;
     config.aim.depth.farHeightPx = settings.aimFarHeightPx;

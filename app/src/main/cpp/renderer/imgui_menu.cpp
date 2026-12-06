@@ -1103,8 +1103,14 @@ bool drawAimTab(Settings& s) {
 
     ImGui::SeparatorText(T(Key::PidTitle));
     ImGui::TextWrapped("%s", T(Key::PidHint));
+    // The two numbers below only mean anything against a particular game's answer time, which the player cannot see. The
+    // aim measures it and works the two out for itself, so the sliders are only for pinning its hands.
+    changed |= ImGui::Checkbox(T(Key::AimAutoTune), &s.aimAutoTune);
+    ImGui::TextWrapped("%s", T(Key::AimAutoTuneHint));
+    ImGui::BeginDisabled(s.aimAutoTune);
     changed |= menu::Slider(T(Key::AimIntegral), &s.aimIntegralShare, 0.0f, 1.0f, "%.2f");
     changed |= menu::Slider(T(Key::AimDerivative), &s.aimDerivativeShare, 0.0f, 6.0f, "%.2f");
+    ImGui::EndDisabled();
 
     ImGui::SeparatorText(T(Key::DistanceTitle));
     ImGui::TextWrapped("%s", T(Key::DistanceHint));

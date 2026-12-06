@@ -100,6 +100,16 @@ struct Settings {
      */
     float aimIntegralShare = 0.18f;
 
+    /**
+     * Whether the two gains below are worked out by the loop itself instead of taken from these two numbers.
+     *
+     * On by default, and it should stay on: the delay a game answers at is what decides whether an integral is stable
+     * and how hard a brake may push, and no player can see that number. With it on, the two sliders below are ignored
+     * and the aim tunes itself against whatever game it finds (see core/auto_tune.h). They are kept — and stay settable
+     * — so that a player can pin the old behaviour, and so that the tests of that behaviour can keep using them.
+     */
+    bool aimAutoTune = true;
+
     /// How hard the PID's derivative brakes the approach, in rate units per unit per second of closing speed.
     float aimDerivativeShare = 0.5f;
 

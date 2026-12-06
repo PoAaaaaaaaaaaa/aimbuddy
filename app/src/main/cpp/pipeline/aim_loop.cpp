@@ -351,12 +351,19 @@ bool AimLoop::writeTrace(const std::string& path) {
     if (file == nullptr) {
         return false;
     }
-    std::fprintf(file, "t_ns,target,err_x,err_y,deadzone,moving,stability,finger_x,finger_y,touching,gain_x,gain_y,delay_ms,confidence\n");
+    // The last five columns are what the aim decided about its own tuning (see core/auto_tune.h): the two gains it gave
+    // the PID, the dead time it worked them out for, the target's speed in its own body heights, and how far the camera's
+    // answer was trusted. A session where these never move is a session where the adapter found nothing to adapt to.
+    std::fprintf(file,
+                 "t_ns,target,err_x,err_y,deadzone,moving,stability,finger_x,finger_y,touching,gain_x,gain_y,delay_ms,"
+                 "confidence,tuned_integral,tuned_derivative,tuned_loop_delay_ms,tuned_target_speed,tuned_confidence\n");
     for (const TraceRow& row : trace_) {
-        std::fprintf(file, "%lld,%d,%.2f,%.2f,%.2f,%.3f,%.3f,%.1f,%.1f,%d,%.3f,%.3f,%.1f,%.3f\n",
+        std::fprintf(file, "%lld,%d,%.2f,%.2f,%.2f,%.3f,%.3f,%.1f,%.1f,%d,%.3f,%.3f,%.1f,%.3f,%.4f,%.4f,%.1f,%.3f,%.3f\n",
                      static_cast<long long>(row.timeNs), row.aim.targetId, row.aim.errorX, row.aim.errorY, row.aim.deadzone,
                      row.aim.movingShare, row.aim.stability, row.aim.fingerX, row.aim.fingerY, row.aim.touching ? 1 : 0,
-                     row.response.gainX, row.response.gainY, row.response.delayS * 1000.0f, row.confidence);
+                     row.response.gainX, row.response.gainY, row.response.delayS * 1000.0f, row.confidence,
+                     row.aim.tunedIntegralShare, row.aim.tunedDerivativeShare, row.aim.tunedLoopDelayS * 1000.0f,
+                     row.aim.tunedDisturbance, row.aim.tunedConfidenceScale);
     }
     std::fclose(file);
     trace_.clear();

@@ -8,6 +8,7 @@
 
 #include "aim_pid.h"
 #include "aim_point.h"
+#include "auto_tune.h"
 #include "camera_motion.h"
 #include "depth_ekf.h"
 #include "model_profile.h"
@@ -84,6 +85,16 @@ struct AimSettings {
     /// is useful for comparing the two in a test.
     bool pidIntegral = true;
 
+    /**
+     * Whether the loop's two gains are worked out from what it measures instead of taken from `pid`.
+     *
+     * On by default: the delay a game answers at decides what integral and what brake are stable, and the player cannot
+     * see that number, let alone tune for it. See `core/auto_tune.h` for the rule and why it agrees with the defaults
+     * where they were measured. Off leaves `pid` exactly as it is, which is what the tests of the fixed behaviour run
+     * with, and what the old two sliders still do.
+     */
+    bool autoTune = true;
+
 };
 
 /// What the controller wants done with the assist's finger this step.
@@ -143,6 +154,13 @@ struct AimTelemetry {
     float velocityTrust = 0.0f;              ///< 0 to 1: how far the target's speed was believed for the lead.
     float pidIntegralX = 0.0f;               ///< The PID's integral term on each axis, for diagnosing a steady offset.
     float pidIntegralY = 0.0f;
+
+    // --- The tuning the loop settled on (see core/auto_tune.h) ---
+    float tunedIntegralShare = 0.0f;     ///< The integral ceiling in force, as a share of the finger's speed limit.
+    float tunedDerivativeShare = 0.0f;   ///< The brake in force, in rate units per unit per second of closing speed.
+    float tunedLoopDelayS = 0.0f;        ///< The dead time the two were worked out for: the camera's delay plus the picture's age.
+    float tunedDisturbance = 0.0f;       ///< How fast the tracked target was being dragged about, in its own body heights a second.
+    float tunedConfidenceScale = 0.0f;   ///< < 1 while the camera's answer was still a guess.
 };
 
 /**
@@ -354,6 +372,9 @@ private:
     // the lock moves, because what they know is about one target.
     DepthEkf filter_;
     AimPid pid_;
+    /// Works out the PID's two gains from the loop's own dead time, the disturbance and its calm (see auto_tune.h).
+    AutoTuner tuner_;
+    PidGains activeGains_{};     ///< The gains the PID was last given, eased rather than stepped by the tuner.
     int filteredId_ = -1;        ///< The target filter_ describes, or -1.
     int64_t filterSeenNs_ = 0;   ///< The capture time of the last detection fed to filter_...
     int64_t filterStepNs_ = 0;   ///< ...and the instant its state describes.

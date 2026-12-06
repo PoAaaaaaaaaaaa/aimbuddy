@@ -111,10 +111,15 @@ TEST(a_runner_is_led_by_the_frame_age_and_not_only_the_camera_delay) {
         *y = 540.0f;
     };
 
-    SimulatedGame fresh(truth, baseSettings(), runner);
+    // The tuning is pinned to the fixed gains this test was written against: the adapter reads the frame age on
+    // purpose, so with it on this test would be measuring the adapter rather than the lead.
+    AimSettings settings = baseSettings();
+    settings.autoTune = false;
+    settings.pid = PidGains();
+    SimulatedGame fresh(truth, settings, runner);
     const float freshRms = measure(fresh, 3.0f, 0.0f).finalRms;
 
-    SimulatedGame slow = SimulatedGame(truth, baseSettings(), runner);
+    SimulatedGame slow = SimulatedGame(truth, settings, runner);
     slow.setFrameAgeS(0.29f);   // what the root route's frame age was before the streaming fix
     const float slowRms = measure(slow, 3.0f, 0.0f).finalRms;
 
