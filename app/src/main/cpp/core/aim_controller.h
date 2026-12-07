@@ -60,7 +60,7 @@ struct AimSettings {
      * share of the target instead, which keeps a distant target as precisely aimed at as a near one.
      */
     float deadzoneHeightShare = 0.03f;
-    float lockLossSeconds = 0.15f;      ///< How long a lost target is waited for before letting go.
+    float lockLossSeconds = 0.15f;      ///< Remember a missing identity, finger still, for this long; an observed rival takes over at once.
     float switchRatio = 0.7f;           ///< A rival must be this much closer to take over the lock...
     float switchHoldSeconds = 0.15f;    ///< ...for this long. (Set both together with setSwitching.)
 

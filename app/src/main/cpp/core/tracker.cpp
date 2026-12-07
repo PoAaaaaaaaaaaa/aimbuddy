@@ -477,6 +477,7 @@ void Tracker::update(const Detection* detections, int count, int64_t captureNs, 
             continue;
         }
         track.phase = TrackPhase::kCoasting;
+        ++track.missesInARow;
         const bool wasScanned = scanned == nullptr || scanned->contains(track.x.position, track.y.position);
         (wasScanned ? track.missNs : track.unobservedNs) += stepNs[i];
         if (track.missNs > coastNs() || track.unobservedNs > config_.unobservedNs) {
@@ -839,6 +840,7 @@ void Tracker::projectTrack(const Track& track, int64_t atNs, TrackView& view) co
     view.score = track.score;
     view.phase = track.phase;
     view.hits = track.hits;
+    view.missesInARow = track.missesInARow;
     view.lastSeenNs = track.lastSeenNs;
 
     // Draw at full strength while the target is current, then fade out once it has been unseen
@@ -861,14 +863,16 @@ void Tracker::projectTrack(const Track& track, int64_t atNs, TrackView& view) co
     }
 }
 
-bool Tracker::nudgeFromPicture(int trackId, float dx, float dy) {
+bool Tracker::nudgeFromPicture(int trackId, float dx, float dy, int64_t expectedSeenNs) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (int i = 0; i < trackCount_; ++i) {
         Track& track = tracks_[i];
         if (track.id != trackId) {
             continue;
         }
-        if (!std::isfinite(dx) || !std::isfinite(dy)) {
+        if (track.phase != TrackPhase::kTracked || !track.matchedNow ||
+            (expectedSeenNs >= 0 && track.lastSeenNs != expectedSeenNs) ||
+            !std::isfinite(dx) || !std::isfinite(dy)) {
             return false;
         }
         // The picture says where the target is now; the filter is told that, with a noise figure far larger than a

@@ -171,3 +171,132 @@ TEST(pipeline_repeated_start_stop_never_hangs_while_worker_starts) {
     for(int i=0;i<30;++i){f.pipeline.start();if(i%2)f.feed(nowNs());f.pipeline.stop();}
     CHECK(!f.state.wrongThread);CHECK(!f.state.overlapError);CHECK(!f.state.cleanedWhilePreparing);
 }
+
+
+namespace {
+constexpr int kPictureSide = 180;
+constexpr int64_t kPictureStepNs = 40'000'000;
+
+std::vector<uint8_t> pictureWithTarget(int left, int top, bool patterned = true) {
+    std::vector<uint8_t> pixels(kPictureSide * kPictureSide * 4, 30);
+    for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
+    for (int y = 0; y < 24; ++y) {
+        for (int x = 0; x < 24; ++x) {
+            const int px = left + x, py = top + y;
+            if (px < 0 || py < 0 || px >= kPictureSide || py >= kPictureSide) continue;
+            const uint8_t value = patterned ? static_cast<uint8_t>(55 + (x * 37 + y * 53 + x * y * 11) % 175) : 30;
+            uint8_t* p = pixels.data() + (py * kPictureSide + px) * 4;
+            p[0] = p[1] = p[2] = value;
+        }
+    }
+    return pixels;
+}
+
+Detection pictureDetection(int left, int top) {
+    Detection d;
+    d.x = static_cast<float>(left); d.y = static_cast<float>(top);
+    d.width = d.height = 24.0f; d.score = 0.9f;
+    return d;
+}
+
+// Uses the production capture observer, image matcher and tracker, with no inference fake involved.
+// Frame capture times stay behind wall clock, so ingestRegion preserves them without any sleeps.
+struct PictureScene {
+    CameraMotion motion;
+    DetectionPipeline pipeline;
+    int64_t time = nowNs() - 400'000'000;
+    int first = -1;
+    int second = -1;
+    Detection boxes[2] = {pictureDetection(40, 50), pictureDetection(110, 100)};
+
+    explicit PictureScene(bool two = false) {
+        pipeline.setCameraMotion(&motion);
+        TrackerConfig config;
+        config.minPositionSigmaPx = 20.0f; // uncertain initial centre makes a repeated wrong correction observable
+        pipeline.tracker().setConfig(config);
+        for (int i = 0; i < 3; ++i) pipeline.tracker().update(boxes, two ? 2 : 1, time - (2-i) * 16'000'000, nullptr);
+        TrackView views[kMaxTracks];
+        const int count = pipeline.tracker().snapshot(time, views, kMaxTracks, true);
+        CHECK(count == (two ? 2 : 1));
+        if (count > 0) first = views[0].id;
+        if (count > 1) second = views[1].id;
+        pipeline.setLockedTrackId(first);
+        frame(40, 50);
+    }
+
+    void frame(int left, int top, bool patterned = true) {
+        const auto pixels = pictureWithTarget(left, top, patterned);
+        CHECK(pipeline.capture().ingestRegion(pixels.data(), kPictureSide, time,
+              RoiRect{0,0,kPictureSide}, CaptureGeometry{kPictureSide,kPictureSide,kPictureSide,kPictureSide}));
+        time += kPictureStepNs;
+    }
+    TrackView view(int id) {
+        TrackView views[kMaxTracks];
+        const int count = pipeline.tracker().snapshot(time, views, kMaxTracks, true);
+        for (int i = 0; i < count; ++i) if (views[i].id == id) return views[i];
+        CHECK(false);
+        return TrackView{};
+    }
+};
+}  // namespace
+
+TEST(pipeline_picture_correction_does_not_accumulate_the_same_old_displacement) {
+    PictureScene scene;
+    for (int i = 0; i < 9; ++i) scene.frame(48, 54);
+    const TrackView seen = scene.view(scene.first);
+    // The target moved once by (8,4), then stood still. Repeatedly adding that displacement drives x past 60.
+    CHECK(seen.centerX > 52.2f);
+    CHECK(seen.centerX <= 61.5f);
+    CHECK(seen.centerY >= 62.0f && seen.centerY <= 67.5f);
+}
+
+TEST(pipeline_picture_template_is_replaced_when_the_lock_changes_without_a_gap) {
+    PictureScene scene(true);
+    scene.pipeline.setLockedTrackId(scene.second);
+    scene.frame(48, 54);  // the old enemy moves; its template must not pull the new enemy's box
+    scene.frame(48, 54);
+    const TrackView seen = scene.view(scene.second);
+    CHECK_NEAR(seen.centerX, 122.0, 1e-5);
+    CHECK_NEAR(seen.centerY, 112.0, 1e-5);
+}
+
+TEST(pipeline_picture_failure_waits_for_detection_instead_of_learning_background) {
+    PictureScene scene;
+    scene.frame(40, 50, false);  // target gone, uniform frame: no possible match
+    const TrackView before = scene.view(scene.first);
+    scene.frame(50, 54);        // a similar-looking patch alone cannot re-arm the failed template
+    const TrackView after = scene.view(scene.first);
+    CHECK_NEAR(after.centerX, before.centerX, 1e-5);
+    CHECK_NEAR(after.centerY, before.centerY, 1e-5);
+    // A new detector result is sufficient to resume real image tracking.
+    scene.pipeline.tracker().update(scene.boxes, 1, scene.time, nullptr);
+    scene.frame(40, 50);
+    scene.frame(46, 52);
+    CHECK(scene.view(scene.first).centerX > before.centerX + 0.1f);
+}
+
+TEST(pipeline_picture_tracker_stops_correcting_as_soon_as_a_detection_misses) {
+    PictureScene scene;
+    scene.pipeline.tracker().update(nullptr, 0, scene.time, nullptr);
+    const TrackView before = scene.view(scene.first);
+    scene.frame(48, 54);
+    const TrackView after = scene.view(scene.first);
+    CHECK(after.phase == TrackPhase::kCoasting);
+    CHECK_NEAR(after.centerX, before.centerX, 1e-5);
+    CHECK_NEAR(after.centerY, before.centerY, 1e-5);
+}
+
+TEST(pipeline_picture_tracker_rebases_when_a_new_detection_replaces_the_box) {
+    PictureScene scene;
+    Detection updated = pictureDetection(48, 54);
+    scene.pipeline.tracker().update(&updated, 1, scene.time, nullptr);
+    const int64_t atNs = scene.time;
+    TrackView views[kMaxTracks];
+    scene.pipeline.tracker().snapshot(atNs, views, kMaxTracks, true);
+    const TrackView before = views[0];
+    scene.frame(48, 54); // first frame for this detection only captures its template
+    scene.pipeline.tracker().snapshot(atNs, views, kMaxTracks, true);
+    const TrackView after = views[0];
+    CHECK_NEAR(after.centerX, before.centerX, 1e-5);
+    CHECK_NEAR(after.centerY, before.centerY, 1e-5);
+}

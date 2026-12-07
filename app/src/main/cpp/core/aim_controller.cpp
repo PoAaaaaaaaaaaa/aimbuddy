@@ -270,7 +270,8 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
     Pursuit pursuit;
     telemetry_.targetId = -1;
     if (!beginPursuit(nowNs, response, tracker, profile, &pursuit)) {
-        // Nobody to follow: let go. A lock that is only briefly out of sight keeps the finger down, still.
+        // No observed target may drive a move. Remember a briefly missed identity with the finger
+        // motionless, so isolated dropouts do not restart the game's touch or its response watch.
         AimOutput out;
         if (lockedTrackId() < 0) {
             out = lift();
@@ -474,8 +475,15 @@ void AimController::rankTargets(const TrackView* views, int count, const ModelPr
     const int lockedId = lockedTrackId();
     for (int i = 0; i < count; ++i) {
         const TrackView& view = views[i];
+        // Brief detector dropouts occur during a strafe or muzzle flash. Only the current lock
+        // gets two misses of tolerance; an observed rival takes over after the second miss.
+        const bool shortMissedLock = view.id == lockedId && view.phase == TrackPhase::kCoasting &&
+                                     view.missesInARow > 0 && view.missesInARow < 3;
+        // Keep a target already being followed eligible for its normal retry policy, but do not
+        // switch from a real target's dropout onto a box still known to be a screen decoy.
+        const bool rivalIsDecoy = lockedId >= 0 && view.id != lockedId && isDecoy(view, lastStepNs_);
         if (profile.roleOf(view.classId) != ClassRole::kBody || view.opacity < kMinTargetOpacity ||
-            view.phase == TrackPhase::kTentative || isGivenUp(view, lastStepNs_)) {
+            (view.phase != TrackPhase::kTracked && !shortMissedLock) || rivalIsDecoy || isGivenUp(view, lastStepNs_)) {
             continue;
         }
         const AimPoint point = chooseAimPoint(view, nullptr, settings_.zone);
@@ -493,7 +501,7 @@ void AimController::rankTargets(const TrackView* views, int count, const ModelPr
             continue;
         }
         const float metric = priorityMetric(settings_.priority, view, distance);
-        if (best->index < 0 || metric < best->metric) {
+        if (view.phase == TrackPhase::kTracked && (best->index < 0 || metric < best->metric)) {
             *best = {i, metric};
         }
         if (isLocked) {
@@ -719,10 +727,19 @@ int AimController::selectTarget(int64_t nowNs, const TrackView* views, int count
 
     if (lockedTrackId() >= 0) {
         if (locked.index >= 0) {
+            const TrackView& current = views[locked.index];
+            if (current.phase == TrackPhase::kCoasting && current.missesInARow >= 2 &&
+                best.index >= 0 && best.index != locked.index) {
+                forgetTarget();
+                lockedId_.store(views[best.index].id, std::memory_order_relaxed);
+                return best.index;
+            }
             return keepOrSwitchLock(nowNs, views, best, locked);
         }
-        // The locked target is not visible right now: wait briefly in case it comes back.
-        if (waitingForLostTarget(nowNs)) {
+        // A confirmed, currently observed rival takes over immediately when the old target is lost.
+        // Switching hysteresis only compares two observed targets; it must not keep a prediction locked.
+        // Without a rival, retain the identity briefly for a dropout, with the finger motionless.
+        if (best.index < 0 && waitingForLostTarget(nowNs)) {
             return -1;
         }
         forgetTarget();

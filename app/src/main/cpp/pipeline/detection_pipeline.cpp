@@ -128,6 +128,7 @@ void DetectionPipeline::start() {
     {
         std::lock_guard<std::mutex> lock(motionMutex_);
         sceneMotion_.reset();
+        clearPictureTarget();
         lastFrameNs_ = 0;
     }
     lastBatchNs_ = 0;
@@ -183,6 +184,7 @@ void DetectionPipeline::forgetScene() {
     tracker_.reset();
     std::lock_guard<std::mutex> lock(motionMutex_);
     sceneMotion_.reset();
+    clearPictureTarget();
     lastFrameNs_ = 0;
 }
 
@@ -281,13 +283,23 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
  * large variance, never as an observation. A short tracker that locked onto the wrong patch can then bend the box a
  * little; it cannot drag it away from where the detector says the target is.
  */
+void DetectionPipeline::clearPictureTarget() {
+    shortTracker_.clear();
+    pictureTrackId_ = -1;
+    pictureSeenNs_ = 0;
+    pictureFrameNs_ = 0;
+    pictureBox_ = ShortBox();
+}
+
 void DetectionPipeline::trackLockedTargetInPicture(const RoiFrame& frame) {
     const int lockedId = lockedTrackId_.load(std::memory_order_relaxed);
-    if (lockedId < 0 || frame.rgba.empty() || frame.roi.side <= 0) {
-        shortTracker_.clear();
+    const size_t required = frame.roi.side > 0
+                                ? static_cast<size_t>(frame.roi.side) * frame.roi.side * 4
+                                : 0;
+    if (lockedId < 0 || required == 0 || frame.rgba.size() < required) {
+        clearPictureTarget();
         return;
     }
-    // Where the target is in the capture image, and where the filter says it will be in this frame.
     TrackView views[kMaxTracks];
     const int count = tracker_.snapshot(frame.captureTimeNs, views, kMaxTracks, true);
     const TrackView* locked = nullptr;
@@ -297,34 +309,67 @@ void DetectionPipeline::trackLockedTargetInPicture(const RoiFrame& frame) {
             break;
         }
     }
-    if (locked == nullptr) {
+    // An unobserved prediction is not a template source. A death or occlusion must not turn the
+    // patch of background now occupying its box into another target to chase.
+    if (locked == nullptr || locked->phase != TrackPhase::kTracked || locked->opacity < 0.6f ||
+        locked->lastSeenNs > frame.captureTimeNs) {
+        clearPictureTarget();
+        return;
+    }
+    const float screenPerCapture = frame.geometry.screenPerCapture();
+    if (!std::isfinite(screenPerCapture) || screenPerCapture <= 0.0f) {
+        clearPictureTarget();
+        return;
+    }
+    const float captureOfScreen = 1.0f / screenPerCapture;
+    const ShortBox box{(locked->centerX - locked->width * 0.5f) * captureOfScreen - frame.roi.x,
+                       (locked->centerY - locked->height * 0.5f) * captureOfScreen - frame.roi.y,
+                       locked->width * captureOfScreen, locked->height * captureOfScreen};
+    const bool sameGeometry = pictureRoi_.x == frame.roi.x && pictureRoi_.y == frame.roi.y &&
+                              pictureRoi_.side == frame.roi.side &&
+                              pictureGeometry_.captureWidth == frame.geometry.captureWidth &&
+                              pictureGeometry_.captureHeight == frame.geometry.captureHeight &&
+                              pictureGeometry_.screenWidth == frame.geometry.screenWidth &&
+                              pictureGeometry_.screenHeight == frame.geometry.screenHeight;
+    const bool freshDetection = pictureTrackId_ != lockedId || pictureSeenNs_ != locked->lastSeenNs;
+    if (freshDetection) {
+        // A new identity or real detection owns a new template. Never carry the old enemy's
+        // appearance across a lock switch, nor keep an old template overriding a new box.
+        clearPictureTarget();
+        pictureTrackId_ = lockedId;
+        pictureSeenNs_ = locked->lastSeenNs;
+        pictureFrameNs_ = frame.captureTimeNs;
+        pictureBox_ = box;
+        pictureRoi_ = frame.roi;
+        pictureGeometry_ = frame.geometry;
+        shortTracker_.setTarget(frame.rgba.data(), frame.roi.side, box);
+        return;
+    }
+    if (!sameGeometry) {
+        // Retaking from an unobserved projection after the crop changes could learn background.
+        // Keep the detection stamp so only a new detector observation can arm another template.
         shortTracker_.clear();
         return;
     }
-    // Everything here is in capture pixels; the tracker's views are in screen pixels.
-    const float captureOfScreen = 1.0f / frame.geometry.screenPerCapture();
-    const float offsetX = static_cast<float>(frame.roi.x);
-    const float offsetY = static_cast<float>(frame.roi.y);
-    const ShortBox box{(locked->centerX - locked->width * 0.5f) * captureOfScreen - offsetX,
-                       (locked->centerY - locked->height * 0.5f) * captureOfScreen - offsetY,
-                       locked->width * captureOfScreen, locked->height * captureOfScreen};
-
-    if (!shortTracker_.hasTarget()) {
-        // First frame with a lock: take the template from what the detector has already placed.
-        shortTracker_.setTarget(frame.rgba.data(), frame.roi.side, box);
+    if (!shortTracker_.hasTarget() || frame.captureTimeNs <= pictureFrameNs_) {
         return;
     }
-    // The filter already moved the box to this frame's instant, so the prediction is that it has not moved further.
-    const ShortTracker::Result found = shortTracker_.match(frame.rgba.data(), frame.roi.side, 0.0f, 0.0f);
+    // match() returns the residual around a prediction relative to the ORIGINAL template.
+    // Passing zero repeatedly would add the whole old displacement to the track on every frame.
+    const float predictedDx = box.centreX() - pictureBox_.centreX();
+    const float predictedDy = box.centreY() - pictureBox_.centreY();
+    const ShortTracker::Result found =
+        shortTracker_.match(frame.rgba.data(), frame.roi.side, predictedDx, predictedDy);
     if (!found.found) {
-        // Nothing convincing in the picture. Re-take the template from the filter's own position, which keeps the
-        // template following the target through a bad patch instead of holding one that no longer exists.
-        shortTracker_.setTarget(frame.rgba.data(), frame.roi.side, box);
+        // Do not replace a failed match with whatever now occupies the old box. Wait for a
+        // real detection to re-arm it, so a wall cannot become a self-sustaining target.
+        shortTracker_.clear();
         return;
     }
-    // Back to screen pixels, and only a correction: the box the filter holds is already at this frame's instant.
-    const float screenPerCapture = frame.geometry.screenPerCapture();
-    tracker_.nudgeFromPicture(lockedId, found.dx * screenPerCapture, found.dy * screenPerCapture);
+    if (lockedTrackId_.load(std::memory_order_relaxed) == lockedId) {
+        tracker_.nudgeFromPicture(lockedId, found.dx * screenPerCapture, found.dy * screenPerCapture,
+                                 locked->lastSeenNs);
+    }
 }
 
 #ifdef AIMBUDDY_DEBUG_HOOKS

@@ -68,6 +68,7 @@ struct TrackView {
     float opacity = 0.0f;     ///< 1 while seen or recently seen, fading to 0 while coasting; 0 means do not draw.
     TrackPhase phase = TrackPhase::kTentative;
     int hits = 0;             ///< Detections matched so far.
+    int missesInARow = 0;     ///< Consecutive detector updates without this target, not control ticks.
     int64_t lastSeenNs = 0;   ///< When the last matching detection was captured.
 };
 
@@ -212,12 +213,13 @@ public:
      * `dx` and `dy` are how far the target moved since the track's `stateNs`, in screen pixels. The correction is
      * applied as a position update with a fixed, deliberately large measurement noise: the filter is being told where
      * the target is, not how sure the picture is, and a short track's answer must never outweigh a real detection. A
-     * track that is coasting (no recent detection) is moved but not resurrected — its phase is the detector's to
-     * decide.
+     * track that is coasting is never moved: matching background after the target disappears must not steer a
+     * predicted box. Only a currently matched, confirmed detection can receive a correction. When supplied,
+     * `expectedSeenNs` also rejects a correction if a newer detector result arrived since the picture was matched.
      *
-     * Returns false when the id is unknown or the track has no position yet.
+     * Returns false when the id is unknown, unobserved, or no longer describes the expected detection.
      */
-    bool nudgeFromPicture(int trackId, float dx, float dy);
+    bool nudgeFromPicture(int trackId, float dx, float dy, int64_t expectedSeenNs = -1);
 
     /// Forgets every target.
     void reset();

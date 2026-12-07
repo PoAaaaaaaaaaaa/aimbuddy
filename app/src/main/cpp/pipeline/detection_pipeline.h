@@ -211,6 +211,7 @@ private:
 
     /// Keeps the locked target's box on it between detections. See the definition.
     void trackLockedTargetInPicture(const RoiFrame& frame);
+    void clearPictureTarget();
 
 public:
     /**
@@ -253,6 +254,12 @@ private:
      * would double the cost for a target nothing is aiming at.
      */
     ShortTracker shortTracker_;
+    int pictureTrackId_ = -1;             ///< Identity and detection the template belongs to (motionMutex_).
+    int64_t pictureSeenNs_ = 0;
+    int64_t pictureFrameNs_ = 0;          ///< The frame used for the template, never a future frame for an old result.
+    ShortBox pictureBox_;                 ///< Original template box in capture pixels.
+    RoiRect pictureRoi_;
+    CaptureGeometry pictureGeometry_;
     BatchObserver observer_;
     CameraMotion* cameraMotion_ = nullptr;
     std::mutex motionMutex_;              ///< Guards everything about reading the picture's slide: it runs on the capture thread, the log line on the pipeline's.
