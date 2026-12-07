@@ -202,3 +202,32 @@ TEST(quantized_output_is_turned_back_into_real_values) {
     CHECK_NEAR(real[1], -5.0, 1e-6);
     CHECK_NEAR(real[2], 122.5, 1e-6);
 }
+
+TEST(float_input_simd_matches_scalar_for_all_bytes_layouts_tails_and_strides) {
+    for (int size : {1, 2, 15, 16, 17, 31, 32, 33, 384}) {
+        const int stride = size * 4 + 13;
+        std::vector<uint8_t> pixels(static_cast<size_t>(stride) * size);
+        for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = static_cast<uint8_t>(i * 29 + 71);
+        for (auto layout : {PixelLayout::kPlanar, PixelLayout::kInterleaved}) {
+            InputSpec spec;
+            spec.size = size;
+            spec.layout = layout;
+            spec.element = TensorElement::kFloat32;
+            InputWriter writer;
+            CHECK(writer.configure(spec));
+            std::vector<float> output(static_cast<size_t>(size) * size * 3 + 8, -123.0f);
+            writer.write(pixels.data(), stride, output.data());
+            for (int y = 0; y < size; ++y) {
+                for (int x = 0; x < size; ++x) {
+                    for (int c = 0; c < 3; ++c) {
+                        const float expected = static_cast<float>(pixels[static_cast<size_t>(y) * stride + x * 4 + c]) * (1.0f / 255.0f);
+                        const size_t index = layout == PixelLayout::kPlanar ? static_cast<size_t>(c) * size * size + y * size + x
+                                                                                  : (static_cast<size_t>(y) * size + x) * 3 + c;
+                        CHECK(output[index] == expected);
+                    }
+                }
+            }
+            for (size_t i = static_cast<size_t>(size) * size * 3; i < output.size(); ++i) CHECK(output[i] == -123.0f);
+        }
+    }
+}

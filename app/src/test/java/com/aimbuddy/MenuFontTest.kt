@@ -10,14 +10,16 @@ import java.io.File
 class MenuFontTest {
 
     // Unit tests run with the app module as their working directory.
-    private val menuTexts = File("src/main/cpp/utils/i18n.h").readText(Charsets.UTF_8)
+    private val menuTexts = File("src/main/cpp/utils/i18n.h").readText(Charsets.UTF_8) +
+        File("src/main/cpp/renderer/origin_menu.cpp").readText(Charsets.UTF_8)
+    private val fallback = Font.createFont(Font.TRUETYPE_FONT, File("src/main/assets/fonts/OriginUI.ttf"))
     private val font = Font.createFont(Font.TRUETYPE_FONT, File("src/main/assets/fonts/NotoSansSC-Subset.ttf"))
 
     @Test
     fun theChineseFontHasEveryCharacterTheMenuTextsUse() {
         val chinese = menuTexts.filter { it.code >= FIRST_CJK_CODE }.toSet()
         assertTrue("the menu texts hold Chinese characters", chinese.size > 100)
-        val missing = chinese.filterNot { font.canDisplay(it) }
+        val missing = chinese.filterNot { font.canDisplay(it) || fallback.canDisplay(it) }
         assertEquals("characters with no glyph: ${missing.joinToString("")}", emptyList<Char>(), missing)
     }
 

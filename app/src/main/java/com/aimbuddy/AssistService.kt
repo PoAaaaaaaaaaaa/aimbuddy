@@ -37,8 +37,9 @@ import java.util.concurrent.Executors
  * Because the service owns the overlay, the app's screen can be closed at any time while the
  * assist keeps running over the game, and reopening the app shows its state again (AssistState).
  */
-class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge.StopListener {
+class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge.StopListener, NativeBridge.OverlayActionListener {
 
+    private var activeModelTitle = ""
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "aimbuddy-assist-start") }
 
@@ -164,6 +165,7 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
 
         NativeBridge.setStreamerModeListener(this)
         NativeBridge.setStopListener(this)
+        NativeBridge.setOverlayActionListener(this)
 
         // Loading the model takes a moment, so it happens off the main thread.
         worker.execute {
@@ -214,6 +216,7 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
     private fun loadSettingsAndModel(): Boolean {
         NativeBridge.loadSettings(File(filesDir, SETTINGS_FILE).path)
         if (NativeBridge.usesColourDetection()) {
+            activeModelTitle = "Colour detector"
             return true   // a colour is looked for: there is no model to load
         }
         val catalog = ModelCatalog(this)
@@ -225,6 +228,7 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
             Log.e(TAG, "No model is installed")
             return false
         }
+        activeModelTitle = model.title
         return NativeBridge.loadModel(model.files, ModelProfileSpec.readFor(model.files.modelPath))
     }
 
@@ -375,6 +379,7 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
             throw IllegalStateException("The detector would not start")
         }
 
+        OverlayNative.setRuntimeInfo(activeModelTitle, if (rootRouteInUse) "Root" else "MediaProjection")
         val controller = OverlayController(this) { mainHandler.post { shutdown() } }
         overlay = controller
         // Streamer mode set in an earlier run holds from the start, so the button is never on the screen even for a moment.
@@ -589,6 +594,7 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
         guarded("native shutdown") { NativeBridge.shutdown() }
         NativeBridge.setStreamerModeListener(null)
         NativeBridge.setStopListener(null)
+        NativeBridge.setOverlayActionListener(null)
 
         AssistState.setTouch(AssistState.Touch.Off)
         AssistState.set(AssistState.Phase.IDLE, failure, detail)
@@ -633,6 +639,19 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
 
     override fun onStopRequested() {
         mainHandler.post { shutdown() }
+    }
+
+    override fun onOverlayAction(action: Int) {
+        val page = OverlayNavigation.pageForAction(action) ?: return
+        mainHandler.post {
+            // A user-initiated action from a visible overlay. No background auto-launches.
+            runCatching { NativeBridge.saveSettings() }
+            val intent = Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(OverlayNavigation.EXTRA_PAGE, page)
+            runCatching { startActivity(intent) }
+                .onFailure { Log.w(TAG, "Could not open app page $page", it) }
+        }
     }
 
     // ---------------------------------------------------------------------------------------

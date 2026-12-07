@@ -136,6 +136,32 @@ class ModelCatalog internal constructor(private val modelsDir: File, private val
         true
     }
 
+    /**
+     * Removes a retired bundled copy, never an imported/store entry with the same id.
+     * Reads unfiltered records so a broken/missing bundled file cannot leave a stale catalog row.
+     * Only the app-owned models/<id> directory is eligible for deletion, never external paths.
+     */
+    internal fun retireBundledModel(modelId: String, previouslyBundled: Boolean = false): Boolean = synchronized(listLock) {
+        if (!modelId.matches(Regex("[a-z0-9][a-z0-9._-]*"))) {
+            return@synchronized false
+        }
+        val models = loadInstalledModels().toMutableList()
+        val sameId = models.filter { it.id == modelId }
+        if (sameId.any { it.source != ModelSource.BUNDLED } || (sameId.isEmpty() && !previouslyBundled)) {
+            return@synchronized false
+        }
+        val removed = models.removeAll { it.id == modelId }
+        if (removed) {
+            saveInstalledModels(models)
+            if (prefs.getString(KEY_ACTIVE_MODEL_ID, null) == modelId) {
+                prefs.edit().putString(KEY_ACTIVE_MODEL_ID, chooseActive(models, null)?.id).apply()
+            }
+        }
+        val ownedFolder = File(modelsDir, modelId)
+        val deleted = ownedFolder.exists() && ownedFolder.deleteRecursively()
+        removed || deleted
+    }
+
     /** Makes a model the one in use. Returns false if there is no such model or its files are gone. */
     fun setActiveModel(modelId: String): Boolean = synchronized(listLock) {
         val model = loadInstalledModels().firstOrNull { it.id == modelId } ?: return false

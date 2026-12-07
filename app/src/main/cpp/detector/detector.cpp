@@ -1,5 +1,7 @@
 #include "detector.h"
 
+#include <algorithm>
+
 #include "../settings.h"
 #include "../utils/logger.h"
 
@@ -59,10 +61,25 @@ void Detector::decodeOutput(const float* data, int rows, int cols, const StageFr
 bool Detector::detect(const RoiFrame& frame, DetectionBatch& batch) {
     // Slot 0 only, and one step after another: a caller using this has no second frame in flight, so there is
     // nothing to overlap and nothing to keep in a second slot.
-    if (!prepare(0, frame) || !infer(0)) {
+    const auto prepareStart = std::chrono::steady_clock::now();
+    if (!prepare(0, frame)) {
         return false;
     }
-    return decode(0, batch);
+    const auto prepared = std::chrono::steady_clock::now();
+    if (!infer(0)) {
+        return false;
+    }
+    const auto inferred = std::chrono::steady_clock::now();
+    if (!decode(0, batch)) {
+        return false;
+    }
+    const auto decoded = std::chrono::steady_clock::now();
+    batch.captureWaitMs = std::max(0.0f, std::chrono::duration<float, std::milli>(prepareStart.time_since_epoch() - std::chrono::nanoseconds(frame.captureTimeNs)).count());
+    batch.preprocessMs = std::chrono::duration<float, std::milli>(prepared - prepareStart).count();
+    batch.queueMs = batch.resultWaitMs = 0.0f;
+    batch.decodeMs = std::chrono::duration<float, std::milli>(decoded - inferred).count();
+    batch.trackingMs = batch.observerMs = 0.0f;
+    return true;
 }
 
 }  // namespace aimbuddy

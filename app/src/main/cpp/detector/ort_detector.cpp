@@ -323,8 +323,14 @@ void OrtDetector::unload() {
                 slot.inputValue = nullptr;
             }
             slot.inputValueData = nullptr;
+            if (slot.outputValue != nullptr) {
+                api_->ReleaseValue(slot.outputValue);
+                slot.outputValue = nullptr;
+            }
+            slot.answer = nullptr;
         }
         shapeChecked_ = false;
+        reuseOutput_ = true;
         if (session_ != nullptr) {
             api_->ReleaseSession(session_);
         }
@@ -661,6 +667,7 @@ bool OrtDetector::readOutput() {
     }
     size_t dimCount = 0;
     int dims[kMaxDims] = {};
+    ONNXTensorElementDataType element = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
     bool ok = shape != nullptr && api_->GetDimensionsCount(shape, &dimCount) == nullptr &&
               dimCount <= static_cast<size_t>(kMaxDims);
     if (ok) {
@@ -669,6 +676,9 @@ bool OrtDetector::readOutput() {
         for (size_t i = 0; ok && i < dimCount; ++i) {
             dims[i] = static_cast<int>(raw[i]);
         }
+    }
+    if (ok) {
+        ok = api_->GetTensorElementType(shape, &element) == nullptr && element == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
     }
     // Same as above: `shape` belongs to `info`.
     api_->ReleaseTypeInfo(info);
@@ -724,7 +734,7 @@ bool OrtDetector::load(const ModelFiles& files, const ModelProfile& profile) {
     //
     // That timing happens in [chooseBackend], not here: this method runs on whichever thread asked for the model — the
     // UI thread, when the player picks one — and a clock read there measures the screen, not the network.
-    if (!learnOutput(slots_[0].answer.data(), rows_, cols_, size, profile)) {
+    if (!learnOutput(slots_[0].answer, rows_, cols_, size, profile)) {
         LOGE("The model did not produce a readable detection tensor");
         unload();
         return false;
@@ -837,10 +847,33 @@ bool OrtDetector::run(int slot) {
         target.inputValueData = target.input.data();
     }
     OrtValue* input = target.inputValue;
-    OrtValue* output = nullptr;
+    target.answer = nullptr;
+    if (!reuseOutput_ && target.outputValue != nullptr) {
+        api_->ReleaseValue(target.outputValue);
+        target.outputValue = nullptr;
+    }
+    OrtValue* output = target.outputValue;
     const char* inputNames[1] = {inputName_};
     const char* outputNames[1] = {outputName_};
     OrtStatus* status = api_->Run(session_, nullptr, inputNames, &input, 1, outputNames, 1, &output);
+    if (status != nullptr && target.outputValue != nullptr && reuseOutput_) {
+        // Keep compatibility with providers that cannot write into a previous output. Retry once
+        // with runtime allocation; retain that OrtValue for CPU decode instead of memcpy'ing it.
+        LOGW("Output reuse unavailable (%s); retaining runtime outputs without a host copy", api_->GetErrorMessage(status));
+        api_->ReleaseStatus(status);
+        if (output != nullptr && output != target.outputValue) {
+            api_->ReleaseValue(output);
+        }
+        api_->ReleaseValue(target.outputValue);
+        target.outputValue = nullptr;
+        output = nullptr;
+        reuseOutput_ = false;
+        status = api_->Run(session_, nullptr, inputNames, &input, 1, outputNames, 1, &output);
+    }
+    if (output != target.outputValue && target.outputValue != nullptr) {
+        api_->ReleaseValue(target.outputValue);
+    }
+    target.outputValue = output;
     if (status != nullptr) {
         LOGE("The model failed to run: %s", api_->GetErrorMessage(status));
         api_->ReleaseStatus(status);
@@ -849,38 +882,22 @@ bool OrtDetector::run(int slot) {
     if (output == nullptr) {
         return false;
     }
-    const size_t expected = static_cast<size_t>(rows_) * cols_;
-    // Sized once, not every frame. `assign` would zero all 18k floats and then have them overwritten by the copy
-    // below — 72 KB of stores per inference that nothing ever reads.
-    if (target.answer.size() != expected) {
-        target.answer.resize(expected);
+    if (!shapeChecked_) {
+        if (!answerShapeMatches(output, static_cast<size_t>(rows_) * cols_)) {
+            LOGE("The model answered with a shape other than the one it declared; it will not be used");
+            return false;
+        }
+        shapeChecked_ = true;
     }
     void* data = nullptr;
     status = api_->GetTensorMutableData(output, &data);
-    bool ok = status == nullptr && data != nullptr;
     if (status != nullptr) {
         LOGE("The answer could not be read: %s", api_->GetErrorMessage(status));
         api_->ReleaseStatus(status);
+        return false;
     }
-    if (ok) {
-        // The element count is a property of the session, not of this run: `rows_` and `cols_` came from the output
-        // tensor's type when the model loaded, and `answer` is that size. Asking the tensor for its shape here built
-        // and freed an `OrtTensorTypeAndShapeInfo` on every frame to learn a number that never changes.
-        //
-        // Checked once rather than never: a provider that returns a different shape than it declared would otherwise
-        // be copied past the end of `answer`. The check costs one shape query per session, on the first run.
-        if (!shapeChecked_) {
-            if (!answerShapeMatches(output, expected)) {
-                LOGE("The model answered with a shape other than the one it declared; it will not be used");
-                api_->ReleaseValue(output);
-                return false;
-            }
-            shapeChecked_ = true;
-        }
-        std::memcpy(target.answer.data(), data, expected * sizeof(float));
-    }
-    api_->ReleaseValue(output);
-    return ok;
+    target.answer = static_cast<const float*>(data);
+    return target.answer != nullptr;
 }
 
 bool OrtDetector::infer(int slot) {
@@ -901,7 +918,12 @@ bool OrtDetector::decode(int slot, DetectionBatch& batch) {
     if (!loaded_ || slot < 0 || slot >= kStageSlots || !stage_[slot].inferred) {
         return false;
     }
-    decodeOutput(slots_[slot].answer.data(), rows_, cols_, stage_[slot], batch);
+    if (slots_[slot].answer == nullptr) {
+        return false;
+    }
+    decodeOutput(slots_[slot].answer, rows_, cols_, stage_[slot], batch);
+    stage_[slot].prepared = false;
+    stage_[slot].inferred = false;
     return true;
 }
 

@@ -18,6 +18,23 @@ object NativeBridge {
         fun onStreamerModeChanged(enabled: Boolean)
     }
 
+    /** Called when the floating menu opens a real application page. 0 home, 1 models, 2 touch, 3 settings. */
+    interface OverlayActionListener {
+        fun onOverlayAction(action: Int)
+    }
+
+    @Volatile
+    private var overlayActionListener: OverlayActionListener? = null
+
+    fun setOverlayActionListener(listener: OverlayActionListener?) {
+        overlayActionListener = listener
+    }
+
+    @JvmStatic
+    fun onOverlayAction(action: Int) {
+        overlayActionListener?.onOverlayAction(action)
+    }
+
     /** Called when the player asks, from the overlay menu, to stop the assist. */
     interface StopListener {
         fun onStopRequested()

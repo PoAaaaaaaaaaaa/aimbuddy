@@ -103,3 +103,16 @@ TEST(mailbox_never_shows_a_torn_value_under_load) {
     producer.join();
     CHECK(reads > 10);
 }
+
+TEST(mailbox_nonblocking_take_returns_latest_and_respects_close) {
+    LatestMailbox<int> mailbox;
+    CHECK(mailbox.tryTakeLatest() == nullptr);
+    mailbox.beginWrite() = 41;mailbox.publish();
+    mailbox.beginWrite() = 42;mailbox.publish();
+    int* latest=mailbox.tryTakeLatest();CHECK(latest!=nullptr && *latest==42);mailbox.endRead();
+    CHECK(mailbox.tryTakeLatest()==nullptr);
+    mailbox.beginWrite()=43;mailbox.publish();mailbox.close();
+    CHECK(mailbox.tryTakeLatest()==nullptr);
+    mailbox.reopen();mailbox.beginWrite()=44;mailbox.publish();
+    latest=mailbox.tryTakeLatest();CHECK(latest!=nullptr && *latest==44);mailbox.endRead();
+}

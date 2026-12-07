@@ -81,6 +81,7 @@ private enum class Screen { HOME, MODELS, SETTINGS, TOUCH }
 class MainActivity : AppCompatActivity() {
 
     private val viewModel: AppViewModel by viewModels()
+    private var overlayPageRequest by mutableStateOf<String?>(null)
 
     // Notifications are asked for once for each press of Start. A player who says no twice is not shown the
     // dialog again, and the system answers a request at once, so asking again would loop and never reach the next step.
@@ -158,6 +159,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        overlayPageRequest = OverlayNavigation.validPage(intent?.getStringExtra(OverlayNavigation.EXTRA_PAGE))
         enableEdgeToEdge()
 
         setContent {
@@ -173,6 +175,12 @@ class MainActivity : AppCompatActivity() {
         Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
         viewModel.checkForUpdate(manual = false)
         showNotice = !getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(PREF_NOTICE_SHOWN, false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        overlayPageRequest = OverlayNavigation.validPage(intent.getStringExtra(OverlayNavigation.EXTRA_PAGE))
     }
 
     override fun onResume() {
@@ -220,6 +228,16 @@ class MainActivity : AppCompatActivity() {
         var screen by rememberSaveable { mutableStateOf(if (opensOnModels) Screen.MODELS else Screen.HOME) }
         // The touch access screen opens from Home and from Settings, and goes back to the one it came from.
         var touchReturn by rememberSaveable { mutableStateOf(Screen.HOME) }
+        LaunchedEffect(overlayPageRequest) {
+            val requested = overlayPageRequest ?: return@LaunchedEffect
+            screen = when (requested) {
+                "models" -> Screen.MODELS
+                "touch" -> { touchReturn = Screen.HOME; Screen.TOUCH }
+                "settings" -> Screen.SETTINGS
+                else -> Screen.HOME
+            }
+            overlayPageRequest = null
+        }
         // Settings is left for the touch access screen and comes back to where it was scrolled; from Home it opens at the top.
         val settingsListState = rememberLazyStaggeredGridState()
         LaunchedEffect(Unit) {

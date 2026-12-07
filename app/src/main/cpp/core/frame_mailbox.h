@@ -56,6 +56,18 @@ public:
         return &slots_[reading_];
     }
 
+    /// Nonblocking equivalent for a consumer whose event loop also waits for inference results.
+    /// Do not issue a zero-duration condition-variable wait (and its OS timer) for an empty slot.
+    T* tryTakeLatest() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (latest_ == -1 || closed_) {
+            return nullptr;
+        }
+        reading_ = latest_;
+        latest_ = -1;
+        return &slots_[reading_];
+    }
+
     /// Releases the slot from waitForLatest() so the producer may reuse it.
     void endRead() {
         std::lock_guard<std::mutex> lock(mutex_);

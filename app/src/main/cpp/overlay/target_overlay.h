@@ -13,6 +13,7 @@ struct TargetStyle {
     ImU32 color = IM_COL32(255, 200, 0, 255);  ///< Outline colour; its alpha is the base opacity.
     float thickness = 2.0f;                    ///< Outline width in pixels.
     float gap = 12.0f;                         ///< Space between the target and its outline, so the outline never covers the target.
+    bool showBoxes = true;                    ///< Box outlines independent from labels and aim markers.
     bool cornerBrackets = true;                ///< Draw only the corners: less clutter on small targets, and less for the detector to see.
     bool showScore = false;                    ///< Print the detector's confidence above the box.
     bool showAimPoint = true;                  ///< Mark the spot the assist steers towards.

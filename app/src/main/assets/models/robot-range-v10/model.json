@@ -1,8 +1,0 @@
-{
-  "title": "Robot Range V10",
-  "description": "YOLO26s for robot-shooter gameplay. Enemies carry a red or orange rim; teammates a cyan rim through walls, pale cyan or none otherwise. Class 0 enemy, class 1 teammate. Input 384 px, no letterbox, NCHW.",
-  "author": "PoA",
-  "version": 10,
-  "roles": ["body", "body"],
-  "inputSize": 384
-}

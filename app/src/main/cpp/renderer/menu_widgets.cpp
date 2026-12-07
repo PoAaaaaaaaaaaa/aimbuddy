@@ -162,7 +162,7 @@ bool PillButton(const char* label, const ImVec2& size, PillStyle style) {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, fillPressed);
     ImGui::PushStyleColor(ImGuiCol_Text, text);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.5f * size.y);
-    ImGui::PushFont(nullptr, theme.FontSizeBase * scale);
+    ImGui::PushFont(nullptr, ImGui::GetFontSize() * scale);
     const bool tapped = ImGui::Button(label, size);
     ImGui::PopFont();
     ImGui::PopStyleVar();
@@ -240,9 +240,11 @@ void BeginCard() {
     g_card.splitter.SetCurrentChannel(list, 1);
     ImGui::SetCursorScreenPos(ImVec2(g_card.topLeft.x + g_card.padding, g_card.topLeft.y + g_card.padding));
     ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+ContentWidth());
 }
 
 void EndCard() {
+    ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     const float bottom = ImGui::GetItemRectMax().y + g_card.padding;
 
@@ -271,14 +273,15 @@ void Footnote(const char* text) {
     const ImGuiStyle& style = ImGui::GetStyle();
     const float indent = kCardPaddingEm * ImGui::GetFontSize();
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - style.ItemSpacing.y + kFootnoteGapEm * ImGui::GetFontSize());
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+    ImGui::Indent(indent);
     ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
-    ImGui::PushFont(nullptr, style.FontSizeBase * kFootnoteScale);
+    ImGui::PushFont(nullptr, ImGui::GetFontSize() * kFootnoteScale);
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ContentWidth() - indent);
     ImGui::TextUnformatted(text);
     ImGui::PopTextWrapPos();
     ImGui::PopFont();
     ImGui::PopStyleColor();
+    ImGui::Unindent(indent);
 }
 
 }  // namespace aimbuddy::menu

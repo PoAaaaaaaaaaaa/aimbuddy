@@ -12,18 +12,6 @@ namespace aimbuddy {
 
 namespace {
 
-/// How long the pipeline thread waits for a frame before checking whether it should stop.
-constexpr std::chrono::milliseconds kFrameWait{50};
-
-/**
- * How long the CPU thread waits for the network to finish a frame before giving up on it.
- *
- * Generous on purpose. It is not a latency budget — the frame is abandoned, not the run — it is the point past which
- * something is wrong enough that waiting longer is pointless: a driver that hung, or a phone that has ended the
- * thread. A slow phone's ordinary inference is well under this, and the single-threaded path had no bound at all.
- */
-constexpr std::chrono::milliseconds kStageWait{2000};
-
 /// Weight of the newest sample in the smoothed statistics (about the last 20 samples).
 constexpr float kStatsSmoothing = 0.05f;
 
@@ -68,6 +56,10 @@ int64_t steadyNowNs() {
         .count();
 }
 
+float milliseconds(int64_t nanoseconds) {
+    return static_cast<float>(std::max<int64_t>(0, nanoseconds)) * 1e-6f;
+}
+
 /// Blends a new sample into a smoothed value; the first sample is taken as is.
 float smooth(float current, float sample) {
     return current <= 0.0f ? sample : current + (sample - current) * kStatsSmoothing;
@@ -77,6 +69,15 @@ float smooth(float current, float sample) {
 
 DetectionPipeline::DetectionPipeline() {
     capture_.setFrameObserver([this](const RoiFrame& frame) { measureCameraMotion(frame); });
+    capture_.setFrameReadyCallback([this] {
+        // The generation and condition variable share a mutex: a publication between the consumer's
+        // nonblocking polls and its wait must never turn into a lost wakeup.
+        {
+            std::lock_guard<std::mutex> lock(stageMutex_);
+            ++workGeneration_;
+        }
+        stageDone_.notify_one();
+    });
 }
 
 bool DetectionPipeline::loadModel(const ModelFiles& files, const ModelProfile& profile) {
@@ -130,12 +131,25 @@ void DetectionPipeline::start() {
         lastFrameNs_ = 0;
     }
     lastBatchNs_ = 0;
+    lastLogNs_ = 0;
+    inferenceMs_.store(0.0f);
+    frameAgeMs_.store(0.0f);
+    detectionsPerSecond_.store(0.0f);
+    captureWaitMs_.store(0.0f);
+    preprocessMs_.store(0.0f);
+    queueMs_.store(0.0f);
+    resultWaitMs_.store(0.0f);
+    decodeMs_.store(0.0f);
+    trackingMs_.store(0.0f);
+    observerMs_.store(0.0f);
     {
         // The staging queues start empty; a frame left in one by a run that ended is not this run's.
         std::lock_guard<std::mutex> lock(stageMutex_);
         toInferFilled_ = false;
         fromInferFilled_ = false;
         inferenceStop_ = false;
+        backendReady_ = false;
+        workGeneration_ = 0;
         stagesOverlap_.store(false, std::memory_order_relaxed);
     }
     splitFrames_.store(0, std::memory_order_relaxed);
@@ -149,18 +163,10 @@ void DetectionPipeline::stop() {
         return;
     }
     capture_.mailbox().close();
-    // The network thread first: the CPU thread may be waiting for it to hand a slot back, so telling the network
-    // thread to stop and joining the CPU thread in that order would be a deadlock. The network thread is told to
-    // end after the frame it is on, and the CPU thread is woken by its own stop flag.
-    {
-        std::lock_guard<std::mutex> lock(stageMutex_);
-        inferenceStop_ = true;
-    }
-    stageReady_.notify_all();
+    // Only run() owns inferenceWorker_. First wake the CPU worker; it stops touching detector
+    // storage before requesting inference-thread cleanup. Otherwise stop could destroy a GPU
+    // delegate while prepare() or decode() is still accessing its engine on the CPU worker.
     stageDone_.notify_all();
-    if (inferenceWorker_.joinable()) {
-        inferenceWorker_.join();
-    }
     if (worker_.joinable()) {
         worker_.join();
     }
@@ -514,7 +520,14 @@ void DetectionPipeline::learnColourFrom(const RoiFrame& frame) {
 void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishedNs) {
     inferenceMs_.store(smooth(inferenceMs_.load(std::memory_order_relaxed), batch.inferenceMs),
                        std::memory_order_relaxed);
-    const float ageMs = static_cast<float>(finishedNs - batch.captureNs) * 1e-6f;
+    captureWaitMs_.store(smooth(captureWaitMs_.load(std::memory_order_relaxed), batch.captureWaitMs), std::memory_order_relaxed);
+    preprocessMs_.store(smooth(preprocessMs_.load(std::memory_order_relaxed), batch.preprocessMs), std::memory_order_relaxed);
+    queueMs_.store(smooth(queueMs_.load(std::memory_order_relaxed), batch.queueMs), std::memory_order_relaxed);
+    resultWaitMs_.store(smooth(resultWaitMs_.load(std::memory_order_relaxed), batch.resultWaitMs), std::memory_order_relaxed);
+    decodeMs_.store(smooth(decodeMs_.load(std::memory_order_relaxed), batch.decodeMs), std::memory_order_relaxed);
+    trackingMs_.store(smooth(trackingMs_.load(std::memory_order_relaxed), batch.trackingMs), std::memory_order_relaxed);
+    observerMs_.store(smooth(observerMs_.load(std::memory_order_relaxed), batch.observerMs), std::memory_order_relaxed);
+    const float ageMs = milliseconds(finishedNs - batch.captureNs);
     frameAgeMs_.store(smooth(frameAgeMs_.load(std::memory_order_relaxed), ageMs), std::memory_order_relaxed);
     const int64_t previousNs = lastBatchNs_.load(std::memory_order_relaxed);
     if (previousNs > 0 && finishedNs > previousNs) {
@@ -530,24 +543,15 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
 
     if (finishedNs - lastLogNs_ >= kStatsLogIntervalNs) {
         const Stats snapshot = stats();
-        // Where the delay goes, split into the two things it can be.
-        //
-        // `frame age` is capture-to-result and says nothing about *which* half is slow: a 190 ms age with a 30 ms
-        // inference means the frames are arriving 160 ms apart, and a 190 ms age with a 180 ms inference means the
-        // capture is fine and the network is the whole problem. The two are logged apart so that question is answered
-        // by the log rather than guessed at — the earlier rounds on this route optimised the capture while the
-        // number that mattered was the inference, and there was nothing in the log to say so.
-        const float arrivalGapMs = detectionsPerSecond_.load(std::memory_order_relaxed) > 0.0f
-                                       ? 1000.0f / detectionsPerSecond_.load(std::memory_order_relaxed)
-                                       : 0.0f;
-        const float waitingMs = snapshot.frameAgeMs - snapshot.inferenceMs;
-        LOGI("Pipeline: %.1f detections/s (%.1f ms apart), inference %.1f ms, frame age %.1f ms "
-             "(%.1f ms waiting for a frame), %llu frames replaced, %s, %s",
-             snapshot.detectionsPerSecond, arrivalGapMs, snapshot.inferenceMs, snapshot.frameAgeMs, waitingMs,
+        const float arrivalGapMs = snapshot.detectionsPerSecond > 0.0f ? 1000.0f / snapshot.detectionsPerSecond : 0.0f;
+        LOGI("Pipeline: %.1f detections/s (%.1f ms apart), inference %.2f ms, frame age %.2f ms, "
+             "capture wait %.2f, prepare %.2f, input queue %.2f, result wait %.2f, decode %.2f, track %.2f, observer %.2f ms; "
+             "%llu frames replaced, %s, %s",
+             snapshot.detectionsPerSecond, arrivalGapMs, snapshot.inferenceMs, snapshot.frameAgeMs,
+             snapshot.captureWaitMs, snapshot.preprocessMs, snapshot.queueMs, snapshot.resultWaitMs,
+             snapshot.decodeMs, snapshot.trackingMs, snapshot.observerMs,
              static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend,
-             stagesOverlap_.load(std::memory_order_relaxed)
-                 ? "CPU and network overlapped"
-                 : "one thread (no overlap on this path)");
+             stagesOverlap_.load(std::memory_order_relaxed) ? "CPU and network overlapped" : "one thread");
         float bestScore = 0.0f;
         for (int i = 0; i < batch.count; ++i) {
             bestScore = std::max(bestScore, batch.detections[i].score);
@@ -585,111 +589,129 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
 
 void DetectionPipeline::run() {
     LOGI("Detection pipeline started");
-    // Pins this thread to the fast cores and times the CPU against the GPU. It runs here, not at
-    // load time, because the thread that does it is the one that gets pinned. A stop does not have
-    // to wait for the timing to end: it takes seconds on a slow phone.
     const bool byColourMode = detectsByColour();
     if (byColourMode) {
         backend_.store("Colour", std::memory_order_relaxed);
-    } else {
-        detector_->chooseBackend([this] { return !running_.load(std::memory_order_acquire); });
-        backend_.store(detector_->backendName(), std::memory_order_relaxed);
-        // Stored once here, beside the backend: the note is a fixed property of the session, not something that changes
-        // frame to frame, and the string it points at lives as long as the detector does.
-        backendNote_.store(detector_->backendNote(), std::memory_order_relaxed);
-    }
-
-    // The network gets a thread of its own, so the CPU can prepare the next frame and decode the last one while it
-    // runs. It is started after chooseBackend() on purpose: that call pins the calling thread to the fast cores and
-    // picks the processor, and both are properties of the thread that will run the inferences. Starting it before
-    // would put every inference on a thread that was never pinned and never timed.
-    if (!byColourMode && running_.load(std::memory_order_acquire)) {
-        {
-            std::lock_guard<std::mutex> lock(stageMutex_);
-            inferenceStop_ = false;
-        }
+    } else if (running_.load(std::memory_order_acquire)) {
+        // Selection, GPU delegate creation and invocation all use this SAME thread. Some GPU
+        // backends own a thread-local EGL context and cannot migrate after chooseBackend().
         inferenceWorker_ = std::thread([this] { inferenceLoop(); });
-        stagesOverlap_.store(true, std::memory_order_relaxed);
-        LOGI("The network runs on its own thread: the CPU prepares and decodes while it works");
+        std::unique_lock<std::mutex> lock(stageMutex_);
+        stageDone_.wait(lock, [this] { return backendReady_ || !running_.load(std::memory_order_acquire); });
+        if (backendReady_ && running_.load(std::memory_order_acquire)) {
+            stagesOverlap_.store(true, std::memory_order_relaxed);
+        }
     }
 
     DetectionBatch batch;
     float appliedConfidence = -1.0f;
-    // The slot the network is working on, or -1 when it is idle. With two slots, the other one is always free at the
-    // moment a frame is prepared: one frame is in the network and the other is either being filled or being decoded.
     int inFlight = -1;
+    int pending = -1;
     while (running_.load(std::memory_order_acquire)) {
-        RoiFrame* frame = capture_.mailbox().waitForLatest(kFrameWait);
-        if (frame == nullptr) {
-            continue;
-        }
-        const bool byColour = detectsByColour();
-        if (byColour) {
-            if (appliedConfidence != kColourConfidence) {
-                tracker_.setConfig(TrackerConfig::forConfidence(kColourConfidence));   // the player's confidence is for the model
-                appliedConfidence = kColourConfidence;
-            }
-            if (learnRequested_.exchange(false, std::memory_order_acq_rel)) {
-                learnColourFrom(*frame);
-            }
-        } else {
-            applyConfidenceIfChanged(appliedConfidence);
+        uint64_t observedGeneration;
+        {
+            std::lock_guard<std::mutex> lock(stageMutex_);
+            observedGeneration = workGeneration_;
         }
 
-        // One frame the whole way on this thread, when there is no network thread to overlap with: a colour, a test
-        // scene, or a detector whose second thread could not be started.
-        const bool split = stagesOverlap_.load(std::memory_order_relaxed) && !byColour
-#ifdef AIMBUDDY_DEBUG_HOOKS
-                           && !syntheticMode_.load(std::memory_order_acquire)
-#endif
-            ;
-        if (!split) {
-#ifdef AIMBUDDY_DEBUG_HOOKS
-            const bool detected = syntheticMode_.load(std::memory_order_acquire)
-                                      ? detectSynthetic(*frame, batch)
-                                      : (byColour ? detectByColour(*frame, batch) : detectWhole(*frame, batch));
-#else
-            const bool detected = byColour ? detectByColour(*frame, batch) : detectWhole(*frame, batch);
-#endif
-            wholeFrames_.fetch_add(1, std::memory_order_relaxed);
-            capture_.mailbox().endRead();  // the pixels are consumed; let the capture thread reuse the slot
-            if (!detected) {
-                continue;
+        // A completed answer has priority over more preparation. It is consumed even if capture
+        // has stopped publishing. If another input is already ready, launch it before decoding.
+        StagedFrame result;
+        if (inFlight >= 0 && takeInference(result)) {
+            const int completed = inFlight;
+            inFlight = -1;
+            if (pending >= 0) {
+                handToInference(pending);
+                inFlight = pending;
+                pending = -1;
+                splitFrames_.fetch_add(1, std::memory_order_relaxed);
             }
-            finishBatch(batch);
-            continue;
-        }
-
-        // The split path. Prepare into the slot the network is not using — that copy is the last time the captured
-        // pixels are touched, so the capture slot is released right after it, earlier than before.
-        const int slot = inFlight == 0 ? 1 : 0;
-        const bool prepared = detector_->prepare(slot, *frame);
-        capture_.mailbox().endRead();
-        if (!prepared) {
-            continue;
-        }
-
-        if (inFlight >= 0) {
-            // Wait for the answer that is already being computed, then hand the freshly prepared frame over *before*
-            // decoding it. That order is the whole point: the decode of the last frame runs on this thread while the
-            // network works on the next one, instead of the two taking turns.
-            const bool finished = waitForInference(inFlight);
-            if (!running_.load(std::memory_order_acquire)) {
-                break;
-            }
-            handToInference(slot);
-            splitFrames_.fetch_add(1, std::memory_order_relaxed);
-            if (finished && detector_->decode(inFlight, batch)) {
+            const int64_t decodeStart = steadyNowNs();
+            if (result.slot == completed && result.ok && detector_->decode(completed, batch)) {
+                const FrameTiming& timing = frameTimings_[completed];
+                batch.captureWaitMs = milliseconds(timing.prepareStartNs - batch.captureNs);
+                batch.preprocessMs = milliseconds(timing.preparedNs - timing.prepareStartNs);
+                batch.queueMs = milliseconds(timing.inferStartNs - timing.preparedNs);
+                batch.resultWaitMs = milliseconds(decodeStart - timing.inferEndNs);
+                batch.decodeMs = milliseconds(steadyNowNs() - decodeStart);
                 finishBatch(batch);
             }
-            inFlight = slot;
-        } else {
-            handToInference(slot);
-            splitFrames_.fetch_add(1, std::memory_order_relaxed);
-            inFlight = slot;
+            continue;
         }
+
+        // Never wait only for a camera frame while a network answer may arrive. Both sources
+        // signal stageDone_ below. A single pending slot is refreshed with the newest frame,
+        // rather than queuing old pictures behind a slow inference.
+        RoiFrame* frame = capture_.mailbox().tryTakeLatest();
+        if (frame != nullptr) {
+            const bool byColour = detectsByColour();
+            if (byColour) {
+                if (appliedConfidence != kColourConfidence) {
+                    tracker_.setConfig(TrackerConfig::forConfidence(kColourConfidence));
+                    appliedConfidence = kColourConfidence;
+                }
+                if (learnRequested_.exchange(false, std::memory_order_acq_rel)) {
+                    learnColourFrom(*frame);
+                }
+            } else {
+                applyConfidenceIfChanged(appliedConfidence);
+            }
+            const bool split = stagesOverlap_.load(std::memory_order_relaxed) && !byColour
+#ifdef AIMBUDDY_DEBUG_HOOKS
+                               && !syntheticMode_.load(std::memory_order_acquire)
+#endif
+                ;
+            if (!split) {
+                batch = DetectionBatch{};
+#ifdef AIMBUDDY_DEBUG_HOOKS
+                const bool detected = syntheticMode_.load(std::memory_order_acquire)
+                                          ? detectSynthetic(*frame, batch)
+                                          : (byColour ? detectByColour(*frame, batch) : detectWhole(*frame, batch));
+#else
+                const bool detected = byColour ? detectByColour(*frame, batch) : detectWhole(*frame, batch);
+#endif
+                wholeFrames_.fetch_add(1, std::memory_order_relaxed);
+                capture_.mailbox().endRead();
+                if (detected) {
+                    finishBatch(batch);
+                }
+                continue;
+            }
+
+            const int slot = pending >= 0 ? pending : (inFlight == 0 ? 1 : 0);
+            pending = -1;  // if replacement preparation fails, do not submit its half-written input
+            FrameTiming& timing = frameTimings_[slot];
+            timing.prepareStartNs = steadyNowNs();
+            const bool prepared = detector_->prepare(slot, *frame);
+            timing.preparedNs = steadyNowNs();
+            capture_.mailbox().endRead();
+            if (prepared) {
+                if (inFlight < 0) {
+                    handToInference(slot);
+                    inFlight = slot;
+                    splitFrames_.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    pending = slot;
+                }
+            }
+            continue;
+        }
+
+        std::unique_lock<std::mutex> lock(stageMutex_);
+        stageDone_.wait(lock, [this, observedGeneration] {
+            return workGeneration_ != observedGeneration || fromInferFilled_ ||
+                   !running_.load(std::memory_order_acquire);
+        });
     }
-    // A frame still in the network when the run ends has nobody to decode it: the loop is over.
+    {
+        std::lock_guard<std::mutex> lock(stageMutex_);
+        inferenceStop_ = true;
+    }
+    stageReady_.notify_all();
+    if (inferenceWorker_.joinable()) {
+        inferenceWorker_.join();
+    }
+    stagesOverlap_.store(false, std::memory_order_relaxed);
     LOGI("Detection pipeline stopped (%llu frames split across the CPU and the network thread, %llu run whole)",
          static_cast<unsigned long long>(splitFrames_.load(std::memory_order_relaxed)),
          static_cast<unsigned long long>(wholeFrames_.load(std::memory_order_relaxed)));
@@ -710,50 +732,30 @@ void DetectionPipeline::handToInference(int slot) {
     stageReady_.notify_one();
 }
 
-bool DetectionPipeline::waitForInference(int slot) {
-    std::unique_lock<std::mutex> lock(stageMutex_);
-    // The wait ends on an answer or on a stop, and on nothing else.
-    //
-    // It is deliberately not abandoned on a timeout. The slot being waited for belongs to the network thread, which
-    // is still writing it; preparing the next frame into it or decoding it from here would read and write the same
-    // pixels at the same time, and the result would be boxes that move on their own. A frame given up on is cheap;
-    // a slot used by two threads is not. So a timeout is only a thing to say in the log — after which the wait
-    // carries on, and `stop()` is what ends it. The old single-threaded path had no bound at all, so this is not a
-    // regression: it is the same unbounded wait, with a complaint when it takes too long.
-    bool complained = false;
-    while (true) {
-        const bool answered = stageDone_.wait_for(lock, kStageWait, [this] {
-            return fromInferFilled_ || !running_.load(std::memory_order_acquire);
-        });
-        if (fromInferFilled_) {
-            break;
-        }
-        if (!running_.load(std::memory_order_acquire)) {
-            return false;
-        }
-        if (!answered && !complained) {
-            complained = true;
-            LOGW("The network has been running slot %d for over %lld ms; waiting for it rather than reusing its slot",
-                 slot, static_cast<long long>(kStageWait.count()));
-        }
-    }
-    const int finishedSlot = fromInfer_.slot;
-    const bool ok = fromInfer_.ok;
-    fromInferFilled_ = false;
-    lock.unlock();
-    // A result for another slot than the one being waited on is not expected: the handover is one frame at a time.
-    if (finishedSlot != slot) {
-        LOGW("The network finished slot %d while slot %d was waited on", finishedSlot, slot);
+bool DetectionPipeline::takeInference(StagedFrame& result) {
+    std::lock_guard<std::mutex> lock(stageMutex_);
+    if (!fromInferFilled_) {
         return false;
     }
-    return ok;
+    result = fromInfer_;
+    fromInferFilled_ = false;
+    return true;
 }
 
 void DetectionPipeline::inferenceLoop() {
-    // The same binding the CPU thread took in chooseBackend(): a thread started afterwards does not inherit it on
-    // every platform, and an inference that lands on a little core is several times slower for no reason.
+    // Keep backend setup, execution and thread-affine resource cleanup on this one worker.
+    // Leave the preprocessing thread unpinned so it does not unnecessarily reserve fast cores.
     pinToFastCores();
-    LOGI("The network thread is running");
+    detector_->chooseBackend([this] { return !running_.load(std::memory_order_acquire); });
+    backend_.store(detector_->backendName(), std::memory_order_relaxed);
+    backendNote_.store(detector_->backendNote(), std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(stageMutex_);
+        backendReady_ = true;
+        ++workGeneration_;
+    }
+    stageDone_.notify_all();
+    LOGI("The network thread is running (backend selection and invocation share the thread)");
     while (true) {
         int slot = 0;
         {
@@ -765,31 +767,46 @@ void DetectionPipeline::inferenceLoop() {
             slot = toInfer_.slot;
             toInferFilled_ = false;
         }
+        frameTimings_[slot].inferStartNs = steadyNowNs();
         const bool ok = detector_ != nullptr && detector_->infer(slot);
+        frameTimings_[slot].inferEndNs = steadyNowNs();
         {
             std::lock_guard<std::mutex> lock(stageMutex_);
             fromInfer_.slot = slot;
             fromInfer_.ok = ok;
             fromInferFilled_ = true;
+            ++workGeneration_;
         }
         stageDone_.notify_one();
     }
+    detector_->releaseThreadResources();
     LOGI("The network thread stopped");
 }
 
 void DetectionPipeline::finishBatch(DetectionBatch& batch) {
     const int64_t arrivedNs = steadyNowNs();
     tracker_.update(batch.detections, batch.count, batch.captureNs, &batch.scanned, arrivedNs);
+    const int64_t trackedNs = steadyNowNs();
+    batch.trackingMs = milliseconds(trackedNs - arrivedNs);
     if (observer_) {
         observer_(batch);
     }
-    recordStats(batch, arrivedNs);
+    const int64_t finishedNs = steadyNowNs();
+    batch.observerMs = milliseconds(finishedNs - trackedNs);
+    recordStats(batch, finishedNs);
 }
 
 DetectionPipeline::Stats DetectionPipeline::stats() const {
     Stats stats;
     stats.inferenceMs = inferenceMs_.load(std::memory_order_relaxed);
     stats.frameAgeMs = frameAgeMs_.load(std::memory_order_relaxed);
+    stats.captureWaitMs = captureWaitMs_.load(std::memory_order_relaxed);
+    stats.preprocessMs = preprocessMs_.load(std::memory_order_relaxed);
+    stats.queueMs = queueMs_.load(std::memory_order_relaxed);
+    stats.resultWaitMs = resultWaitMs_.load(std::memory_order_relaxed);
+    stats.decodeMs = decodeMs_.load(std::memory_order_relaxed);
+    stats.trackingMs = trackingMs_.load(std::memory_order_relaxed);
+    stats.observerMs = observerMs_.load(std::memory_order_relaxed);
     const int64_t lastNs = lastBatchNs_.load(std::memory_order_relaxed);
     const bool idle = lastNs > 0 && steadyNowNs() - lastNs > kIdleAfterNs;
     stats.detectionsPerSecond = idle ? 0.0f : detectionsPerSecond_.load(std::memory_order_relaxed);

@@ -33,14 +33,10 @@ namespace aimbuddy {
  * pipeline always takes the newest frame, so when the phone cannot keep up it drops frames instead
  * of falling behind, and what it reports is never older than one detection.
  *
- * Two threads, not one. A frame is prepared on the CPU, run through the network, and decoded on the
- * CPU again, and those three steps are roughly 1 : 10 : 1 in cost — so a single thread spends most of
- * its life waiting for the network while the CPU that could be preparing the next frame sits idle,
- * and then spends the network's whole duration with the GPU idle while it decodes the last answer.
- * The [worker_] thread does every CPU step and the [inferenceWorker_] thread does every network run;
- * while the network works on frame N, the CPU prepares N+1 and decodes N-1. What that buys is not a
- * higher frame rate — the newest frame is still what gets detected — but a shorter age for each
- * result, because the two ends of the pipeline no longer queue behind the middle.
+ * The CPU thread prepares inputs and decodes answers; the inference thread both chooses the
+ * backend and invokes it (important for thread-affine GPU delegates). New captures AND finished
+ * inferences wake the CPU thread. Results never wait for a following camera frame. One pending
+ * input can overlap an inference and is replaced with a newer capture rather than building a queue.
  *
  * Two threads mean two frames inside the detector at once, which is what the detector's stage slots
  * are for. Slot ownership moves strictly in one direction: the CPU thread fills a slot and hands it to
@@ -57,9 +53,16 @@ public:
 
     /// Measurements of the running pipeline, smoothed over the last second or so.
     struct Stats {
-        float inferenceMs = 0.0f;           ///< Time to preprocess, run the network and decode.
+        float inferenceMs = 0.0f;           ///< Runtime inference only, including runtime input/output handoff.
         float frameAgeMs = 0.0f;            ///< From the frame being on screen to its result being ready.
         float detectionsPerSecond = 0.0f;
+        float captureWaitMs = 0.0f;
+        float preprocessMs = 0.0f;
+        float queueMs = 0.0f;
+        float resultWaitMs = 0.0f;
+        float decodeMs = 0.0f;
+        float trackingMs = 0.0f;
+        float observerMs = 0.0f;
         uint64_t replacedFrames = 0;        ///< Frames skipped because a newer one arrived first.
         const char* backend = "";
         /// Why the network is not on the fastest processor it could have used; empty when it is. See Detector::backendNote.
@@ -159,9 +162,9 @@ public:
     /// True when the two threads are actually overlapping work: the network runs on its own thread.
     bool stagesOverlap() const { return stagesOverlap_.load(std::memory_order_relaxed); }
 
-    /// How many frames went through the split path since [start], and how many fell back to running all three steps
-    /// on one thread. The second number is not a failure: a colour detector, a test scene and a stopped inference
-    /// thread all take the single-threaded path, and the difference is worth seeing in the log.
+    /// Inputs submitted to the network since start(), and frames handled entirely on the CPU
+    /// worker (colour detection or synthetic scenes). Pending inputs superseded by newer ones
+    /// are intentionally not counted as submitted inferences.
     uint64_t splitFrames() const { return splitFrames_.load(std::memory_order_relaxed); }
     uint64_t wholeFrames() const { return wholeFrames_.load(std::memory_order_relaxed); }
 
@@ -196,8 +199,9 @@ private:
     bool detectWhole(const RoiFrame& frame, DetectionBatch& batch);
     /// Gives a prepared slot to the network thread.
     void handToInference(int slot);
-    /// Waits for the network to finish `slot`. False when nothing came back in time.
-    bool waitForInference(int slot);
+    struct StagedFrame;
+    /// Takes an already completed result without waiting for another capture.
+    bool takeInference(StagedFrame& result);
     /// The part every path ends with: the tracker, the observer and the statistics.
     void finishBatch(DetectionBatch& batch);
     void applyConfidenceIfChanged(float& applied);
@@ -274,6 +278,13 @@ private:
         int slot = 0;
         bool ok = false;  ///< False when the network failed on it, which ends the frame without an answer.
     };
+    struct FrameTiming {
+        int64_t prepareStartNs = 0;
+        int64_t preparedNs = 0;
+        int64_t inferStartNs = 0;
+        int64_t inferEndNs = 0;
+    };
+    FrameTiming frameTimings_[Detector::kStageSlots];
     std::mutex stageMutex_;
     std::condition_variable stageReady_;    ///< Signalled when a prepared frame is waiting for the network.
     std::condition_variable stageDone_;     ///< Signalled when the network has finished with a slot.
@@ -281,6 +292,8 @@ private:
     StagedFrame fromInfer_;                 ///< Written by [inferenceLoop], read by [run]. Guarded by stageMutex_.
     bool toInferFilled_ = false;            ///< A prepared frame is waiting.
     bool fromInferFilled_ = false;          ///< A finished frame is waiting to be decoded.
+    uint64_t workGeneration_ = 0;         ///< Protected by stageMutex_; prevents missed capture/completion wakes.
+    bool backendReady_ = false;
     bool inferenceStop_ = false;            ///< The network thread is to end.
     std::atomic<bool> stagesOverlap_{false};
     std::atomic<uint64_t> splitFrames_{0};
@@ -319,6 +332,13 @@ private:
 
     std::atomic<float> inferenceMs_{0.0f};
     std::atomic<float> frameAgeMs_{0.0f};
+    std::atomic<float> captureWaitMs_{0.0f};
+    std::atomic<float> preprocessMs_{0.0f};
+    std::atomic<float> queueMs_{0.0f};
+    std::atomic<float> resultWaitMs_{0.0f};
+    std::atomic<float> decodeMs_{0.0f};
+    std::atomic<float> trackingMs_{0.0f};
+    std::atomic<float> observerMs_{0.0f};
     std::atomic<float> detectionsPerSecond_{0.0f};
     std::atomic<const char*> backend_{""};
     /// Why the detector is on its slower processor, when it is; set beside `backend_` and never freed.

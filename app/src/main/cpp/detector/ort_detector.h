@@ -35,8 +35,8 @@ public:
 
     bool load(const ModelFiles& files, const ModelProfile& profile) override;
     /**
-     * The processor is chosen in [load], not timed here: the NPU either compiles the graph or it does not, and timing
-     * a CPU session against a DSP one would cost seconds on every Start to learn what `backendName()` already says.
+     * Confirms the requested NPU with a warm-run timing probe on the inference worker. The
+     * label is a timing heuristic, not a substitute for runtime placement or numerical validation.
      */
     void chooseBackend(const std::function<bool()>& shouldStop) override;
     bool prepare(int slot, const RoiFrame& frame) override;
@@ -79,11 +79,13 @@ private:
     /**
      * Whether the first run's output shape has been checked against the declared one.
      *
-     * The per-frame read copies straight out of the tensor without asking for its shape, which is only safe while
-     * the shape is the one the model declared. One check per session is enough to make that true by measurement
-     * rather than by assumption, and it costs nothing after the first frame.
+     * Decoding borrows the runtime's float32 output directly. Validate the first output against
+     * the model's declared size before decoding, then reuse the fixed-shape allocation per slot.
      */
     bool shapeChecked_ = false;
+    /// Reuse each slot's runtime-owned CPU output allocation. Providers rejecting preallocated
+    /// outputs fall back once to retaining a fresh output until that slot is reused.
+    bool reuseOutput_ = true;
     /// Whether `output`'s element count is `expected`, for that one check.
     bool answerShapeMatches(OrtValue* output, size_t expected);
     InputWriter inputWriter_;
@@ -91,7 +93,8 @@ private:
     /// What each slot holds between the stages, in the layout the model asked for.
     struct Slot {
         std::vector<float> input;    ///< The prepared picture.
-        std::vector<float> answer;   ///< The answer, copied out of the tensor after the run.
+        OrtValue* outputValue = nullptr;  ///< Owns the output until this slot is consumed/reused.
+        const float* answer = nullptr;   ///< Borrowed from outputValue; never copied to another vector.
         /**
          * The OrtValue that wraps `input`, made once and reused.
          *

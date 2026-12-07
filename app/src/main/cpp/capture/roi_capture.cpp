@@ -127,6 +127,9 @@ bool RoiCapture::ingestRegion(const uint8_t* pixels, int side, int64_t captureTi
 
 bool RoiCapture::publishFrame(RoiFrame& frame) {
     mailbox_.publish();
+    if (frameReady_) {
+        frameReady_();
+    }
     // The detector starts on the frame now, and what the observer does with it (the camera look, which can take
     // several milliseconds) runs alongside, not in front. The slot is not written again before this thread asks for
     // the next frame, so the observer can read it while the detector does.

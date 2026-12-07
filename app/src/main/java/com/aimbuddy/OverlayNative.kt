@@ -66,4 +66,8 @@ object OverlayNative {
     /** Reports where the floating icon is, so the menu opens beside it. */
     @JvmStatic
     external fun setIconPosition(x: Float, y: Float)
+
+    /** Real service status labels for the menu. Does not change model selection. */
+    @JvmStatic
+    external fun setRuntimeInfo(modelName: String, captureRoute: String)
 }

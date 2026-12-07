@@ -9,6 +9,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <android/hardware_buffer.h>
 
 #if defined(__ANDROID__)
 // On the device the real library provides these; defining them here would collide with it.
@@ -41,4 +42,11 @@ extern "C" int __android_log_print(int priority, const char* tag, const char* fo
     return written;
 }
 
+extern "C" void AHardwareBuffer_describe(const AHardwareBuffer*, AHardwareBuffer_Desc* desc) { *desc = {}; }
+extern "C" int AHardwareBuffer_lock(AHardwareBuffer*, uint64_t, int32_t, const ARect*, void** out) { *out = nullptr; return -1; }
+extern "C" int AHardwareBuffer_unlock(AHardwareBuffer*, int32_t*) { return 0; }
+namespace aimbuddy {
+// No CPU-affinity changes in unit tests. The app links detector/backend_timing.cpp instead.
+void pinToFastCores() {}
+}
 #endif

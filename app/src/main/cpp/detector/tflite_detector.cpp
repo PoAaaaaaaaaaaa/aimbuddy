@@ -408,6 +408,15 @@ void TfliteDetector::chooseBackend(const std::function<bool()>& shouldStop) {
     LOGI("Backend: %s (CPU %.1f ms with %d threads, GPU %.1f ms)", backendName(), cpuMs, fastCoreThreadCount(), gpuMs);
 }
 
+void TfliteDetector::releaseThreadResources() {
+    // Creation, use and destruction of an EGL/OpenCL delegate belong to the same worker.
+    // The CPU engine remains ready while stopped; chooseBackend recreates the GPU on restart.
+    if (active_ == &gpu_) {
+        active_ = &cpu_;
+    }
+    release(gpu_);
+}
+
 bool TfliteDetector::gpuAnswersLikeCpu() {
     const int size = inputWriter_.spec().size;
     const std::vector<uint8_t> picture = agreementPicture(size);

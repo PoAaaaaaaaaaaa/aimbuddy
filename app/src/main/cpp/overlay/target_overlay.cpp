@@ -83,9 +83,9 @@ void TargetOverlay::draw(ImDrawList* list, const TrackView* views, int count, co
         const float centerY = body.centerY - style.origin.y;
         const ImVec2 min(centerX - body.width * 0.5f - inset, centerY - body.height * 0.5f - inset);
         const ImVec2 max(centerX + body.width * 0.5f + inset, centerY + body.height * 0.5f + inset);
-        if (style.cornerBrackets) {
+        if (style.showBoxes && style.cornerBrackets) {
             haloBrackets(list, min, max, color, thickness, body.opacity);
-        } else {
+        } else if (style.showBoxes) {
             haloRect(list, min, max, color, thickness, body.opacity);
         }
 

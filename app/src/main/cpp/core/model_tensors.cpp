@@ -4,6 +4,10 @@
 #include <cmath>
 #include <limits>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace aimbuddy {
 
 namespace {
@@ -56,6 +60,62 @@ void writePlanar(const uint8_t* rgba, int size, int stride, const T* table, T* o
         }
     }
 }
+
+#if defined(__aarch64__)
+// AArch64 guarantees NEON. Deinterleave sixteen RGBA pixels at a time, widen and
+// normalise them without 48 scalar table lookups. The tail keeps arbitrary sizes
+// and padded strides valid; the multiplication is identical to the float table.
+void writeFloatNeon(const uint8_t* rgba, int stride, const InputSpec& spec, float* out) {
+    const int size = spec.size;
+    const size_t plane = static_cast<size_t>(size) * size;
+    const float32x4_t scale = vdupq_n_f32(1.0f / 255.0f);
+    for (int y = 0; y < size; ++y) {
+        const uint8_t* row = rgba + static_cast<size_t>(y) * stride;
+        int x = 0;
+        for (; x + 16 <= size; x += 16) {
+            const uint8x16x4_t pixel = vld4q_u8(row + x * 4);
+            const uint16x8_t rlo = vmovl_u8(vget_low_u8(pixel.val[0]));
+            const uint16x8_t rhi = vmovl_u8(vget_high_u8(pixel.val[0]));
+            const uint16x8_t glo = vmovl_u8(vget_low_u8(pixel.val[1]));
+            const uint16x8_t ghi = vmovl_u8(vget_high_u8(pixel.val[1]));
+            const uint16x8_t blo = vmovl_u8(vget_low_u8(pixel.val[2]));
+            const uint16x8_t bhi = vmovl_u8(vget_high_u8(pixel.val[2]));
+            const uint32x4_t r[4] = {vmovl_u16(vget_low_u16(rlo)), vmovl_u16(vget_high_u16(rlo)),
+                                    vmovl_u16(vget_low_u16(rhi)), vmovl_u16(vget_high_u16(rhi))};
+            const uint32x4_t g[4] = {vmovl_u16(vget_low_u16(glo)), vmovl_u16(vget_high_u16(glo)),
+                                    vmovl_u16(vget_low_u16(ghi)), vmovl_u16(vget_high_u16(ghi))};
+            const uint32x4_t b[4] = {vmovl_u16(vget_low_u16(blo)), vmovl_u16(vget_high_u16(blo)),
+                                    vmovl_u16(vget_low_u16(bhi)), vmovl_u16(vget_high_u16(bhi))};
+            for (int k = 0; k < 4; ++k) {
+                const float32x4_t red = vmulq_f32(vcvtq_f32_u32(r[k]), scale);
+                const float32x4_t green = vmulq_f32(vcvtq_f32_u32(g[k]), scale);
+                const float32x4_t blue = vmulq_f32(vcvtq_f32_u32(b[k]), scale);
+                const size_t index = static_cast<size_t>(y) * size + x + k * 4;
+                if (spec.layout == PixelLayout::kPlanar) {
+                    vst1q_f32(out + index, red);
+                    vst1q_f32(out + plane + index, green);
+                    vst1q_f32(out + 2 * plane + index, blue);
+                } else {
+                    float32x4x3_t rgb;
+                    rgb.val[0] = red; rgb.val[1] = green; rgb.val[2] = blue;
+                    vst3q_f32(out + index * 3, rgb);
+                }
+            }
+        }
+        for (; x < size; ++x) {
+            const size_t index = static_cast<size_t>(y) * size + x;
+            const float r = static_cast<float>(row[x * 4]) * (1.0f / 255.0f);
+            const float g = static_cast<float>(row[x * 4 + 1]) * (1.0f / 255.0f);
+            const float b = static_cast<float>(row[x * 4 + 2]) * (1.0f / 255.0f);
+            if (spec.layout == PixelLayout::kPlanar) {
+                out[index] = r; out[plane + index] = g; out[2 * plane + index] = b;
+            } else {
+                out[index * 3] = r; out[index * 3 + 1] = g; out[index * 3 + 2] = b;
+            }
+        }
+    }
+}
+#endif
 
 template <typename T>
 void writePicture(const uint8_t* rgba, int stride, const InputSpec& spec, const T* table, void* tensor) {
@@ -186,7 +246,11 @@ bool InputWriter::configure(const InputSpec& spec) {
 void InputWriter::write(const uint8_t* rgba, int stride, void* tensor) const {
     switch (spec_.element) {
         case TensorElement::kFloat32:
+#if defined(__aarch64__)
+            writeFloatNeon(rgba, stride, spec_, static_cast<float*>(tensor));
+#else
             writePicture(rgba, stride, spec_, floats_, tensor);
+#endif
             break;
         case TensorElement::kInt8:
             writePicture(rgba, stride, spec_, signedBytes_, tensor);

@@ -5,7 +5,7 @@
 
 // The rule this covers: whether a model's weights are bytes or floats decides how ncnn reads them, and reading one as
 // the other does not fail — it produces a network of the right shape that is wrong. These tests pin the detection down
-// against the two real `.param` files this project has shipped, so a model swap that changes the answer is caught here
+// against a historical `.param` fixture kept under test/ (never packaged as an asset), so a model swap that changes the answer is caught here
 // rather than by a player reporting that the assist does nothing.
 
 namespace {
@@ -91,10 +91,10 @@ std::string readFile(const char* path) {
 
 }  // namespace
 
-TEST(the_shipped_model_is_recognised_as_int8) {
-    // Robot Range V10 is quantised: every weighted layer carries an int8_scale_term, so its `.bin` is a quarter the
+TEST(legacy_ncnn_fixture_is_recognised_as_int8) {
+    // The historical Robot Range V10 test fixture is quantised: every weighted layer carries an int8_scale_term, so its `.bin` is a quarter the
     // size the declared weights would be as float32. Getting this wrong is what made the model produce nothing.
-    const std::string param = readFile("app/src/main/assets/models/robot-range-v10/model.param");
+    const std::string param = readFile("app/src/test/native/fixtures/robot-range-v10.param");
     if (param.empty()) {
         // The test runs from the project root; a missing file is a broken test, not a passing one.
         CHECK(param.empty() == false);

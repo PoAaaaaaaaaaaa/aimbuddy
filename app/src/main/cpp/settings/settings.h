@@ -37,7 +37,16 @@ struct TouchArea {
  * are always kept inside their allowed ranges by clamp(), so no other code has to check them.
  */
 struct Settings {
+    // --- Floating Origin UI (pure presentation; never changes inference settings) ---
+    bool overlayDark = false;
+    bool overlayLocked = false;
+    float overlayScale = 1.0f;
+    float overlayOpacity = 0.96f;
+    float overlayX = -1.0f;  ///< -1 follows the floating button; otherwise normalized travel [0,1].
+    float overlayY = -1.0f;
+
     // --- What is drawn ---
+    bool showBoxes = true;
     float boxColor[3] = {1.0f, 0.2f, 0.2f};
     int boxThickness = 2;                 ///< Pixels, 1 to 6.
     bool showLabels = true;               ///< Confidence next to each box.

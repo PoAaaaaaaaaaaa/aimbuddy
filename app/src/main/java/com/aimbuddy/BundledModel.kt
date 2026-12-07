@@ -61,90 +61,33 @@ data class BundledModel(
  * Releases the models the app ships with into the models folder, once per version, and keeps the record that says so.
  *
  * Installing is idempotent: a folder already holding files that match the recorded hashes is left alone, so the cost
- * on every start is a `stat` of three files, not a 9.6 MB hash. A folder whose files do not match — a half-written
+ * on every start is the verification of the recorded files rather than recopying the model. A folder whose files do not match — a half-written
  * copy, or a build that shipped different weights under the same id — is replaced whole, through the same
  * download-then-swap dance the store uses, so a failure halfway leaves the working copy in place.
  */
 object BundledModels {
 
     /**
-     * The models this build carries.
+     * The only model packaged in this build: Valorant V13.
      *
-     * `robot-range-v11` is the model this build ships, and the first one that runs on the NPU. It is the same kind of
-     * graph as V10 — `yolov8n` at 384 px, two classes, 3024 anchors, so the same `(6, 3024)` answer the decoder already
-     * reads — exported to ONNX rather than NCNN, because ONNX Runtime's QNN provider is what compiles a graph for the
-     * Hexagon DSP. About 0.9 ms a frame there against 22 ms on the CPU, which is the whole reason for the change.
-     *
-     * The paragraphs below describe V10, which this build retires. They are kept because they are why the classes are
-     * what they are: V10 keys on the rim the game draws rather than on appearance, and V11 was trained on that same
-     * data with the same two classes.
-     *
-
-     * `robot-range-v10` is the model this build ships. Same graph as V7 — the same 320 layers, the same 3024 anchors
-     * and the same two classes, so the same decoding — with new weights and a different `.param`, and it is the first
-     * of these built from a `s`-scale backbone rather than an `n`-scale one.
-     *
-     * What it changes is how a teammate is recognised. V7 was trained on a capture where teammates were mostly shown
-     * with no outline at all, and it learned to separate them by appearance: it got teammate F1 from 0.124 to 0.950,
-     * but it gave up eight points of teammate recall on the older map set, and appearance does not transfer between
-     * teams or maps. V10 keys on the rim the game itself draws — **red or orange means an enemy, cyan or no rim means
-     * a teammate** — which is a property of the game rather than of one capture's art.
-     *
-     * The `.bin` is 9.62 MB against V7's 9.60 MB, so the two are the same size on disk and the load path is
-     * unchanged. Its weights were trained with INT8 quantisation-aware training; the file itself holds float32, so
-     * nothing in the inference path needs to change for it — see the note on `use_int8_inference` in
-     * `detector/ncnn_detector.cpp`.
-     *
-     * V7 and everything before it are retired rather than kept alongside: each separates enemies from teammates less
-     * reliably, and a player who stayed on one would keep the error this build exists to remove. [retired] has the
-     * mechanism.
-     *
-     * Its output is `(6, 3024)`: four box values and two class scores per anchor, which the app reads as
-     * `kChannelsFirst` with two classes. `roles: ["body", "ignore"]` says class 0 is an enemy to outline and track and
-     * class 1 is a teammate to leave alone — `coveredByIgnored` in the decoder drops a body box that a surer ignored
-     * box sits on, which is what makes one figure both boxed and not aimed at.
-     *
-     * `inputSize: 384` skips the detector's probe over 256/320/384/416/512/640, and `inferInputSize(3024)` agrees:
-     * `(384/8)² + (384/16)² + (384/32)² = 2304 + 576 + 144 = 3024`.
+     * The manifest below must match the unmodified assets byte-for-byte. The four output classes
+     * remain in the model; the profile tracks only enemies and leaves the other classes ignored.
+     * Imported/downloaded models stay separate from this built-in list.
      */
     val all: List<BundledModel> = listOf(
         BundledModel(
-            id = "robot-range-v11",
-            title = "Robot Range V11",
-            description = "yolov8n at 384 px, run on the NPU. Class 0 is an enemy to track; class 1 is a teammate the model was taught to leave alone.",
+            id = "valorant-v13",
+            title = "Valorant V13 (yolo26s 12k)",
+            description = "yolo26s trained on 12000 auto-labelled Valorant frames at 384 px, w16a16 quantized. Class 0 is an enemy to track; classes 1-3 (enemy head, crosshair, teammate) are ignored. Runs on the Hexagon NPU through ONNX Runtime + QNN at about 2.4 ms a frame, and falls back to the CPU when the phone has no QAIRT beside the app.",
             author = "PoA",
-            version = 11,
+            version = 13,
             inputSize = 384,
-            // Class 1 is an ignored class here, unlike V10: V11 was trained to put teammates in a class of their own,
-            // so the decoder can drop them without a colour rule. Note what that also does — `coveredByIgnored` drops
-            // a body box that a surer ignored box sits on, so a teammate standing in front of an enemy hides that
-            // enemy. That is the intended reading of "a teammate is in the way", not a bug, but it is worth knowing
-            // before wondering where a detection went.
-            roles = listOf("body", "ignore"),
-            files = listOf(
-                BundledFile("models/robot-range-v11/model.onnx", "model.onnx", 12651365L,
-                    "9fbb6de35c0e963c520a390383ec6bfefaf31009627e9b4463110d63acaaf097"),
-                BundledFile("models/robot-range-v11/model.json", "model.json", 320L,
-                    "471f4546c553d3e0e97f2f27913acbcc8c08204f5eedd447992567e0ef1760bf"),
-            ),
-        ),
-        BundledModel(
-            id = "valorant-v12",
-            title = "Valorant V12",
-            description = "yolo26s trained on 620 Valorant frames at 384 px, run on the NPU. Class 0 is an enemy to track; the enemy head, the crosshair and a teammate are classes of their own and are left alone.",
-            author = "PoA",
-            version = 1,
-            inputSize = 384,
-            // Four classes here, not two: the export separates the enemy's head and the game's crosshair from the
-            // body, so `coveredByIgnored` can drop a box that sits on a crosshair without needing a colour rule.
-            // Listed after V11 on purpose — `register` makes a bundled model active only when nothing else can be
-            // used, so the first entry stays the one a fresh install starts on.
             roles = listOf("body", "ignore", "ignore", "ignore"),
             files = listOf(
-                BundledFile("models/valorant-v12/model.onnx", "model.onnx", 19089527L,
-                    "4e873a1b336e87185ae4101342842e860b5a50c33edb8ba21e1eaa48daac19a2"),
-                BundledFile("models/valorant-v12/model.json", "model.json", 451L,
-                    "813b7594ed3218287ec2bc9e6f3c2c511249ae705989def781eb677440c9aad7"),
+                BundledFile("models/valorant-v13/model.onnx", "model.onnx", 19089527L,
+                    "b7c1945effadefb3ae32c563b1647acfa0264cdec09d6b1702ad9228429ad247"),
+                BundledFile("models/valorant-v13/model.json", "model.json", 490L,
+                    "f43362edc4fc56422176a20ef7f3da74d1379fd5d106b96a0e81a689090af0e7"),
             ),
         ),
     )
@@ -155,7 +98,7 @@ object BundledModels {
      */
     private val retired: List<String> = listOf(
         "robot-range-384", "robot-range-v2", "robot-range-v4", "robot-range-v5", "robot-range-v6",
-        "robot-range-v7", "robot-range-v10",
+        "robot-range-v7", "robot-range-v10", "robot-range-v11", "valorant-v12",
     )
 
     private const val PREFS_NAME = "aimbuddy_bundled"
@@ -224,34 +167,25 @@ object BundledModels {
     }
 
     /**
-     * Removes models an earlier build carried and this one does not. Runs once per process.
-     *
-     * Without this, upgrading leaves the old model in `files/models`, on the catalog, selectable and aimable, with
-     * nothing left that would ever update or remove it. The catalog entry goes first, so the files are only deleted
-     * once nothing points at them; [ModelCatalog.deleteModel] would then also pick a different model as the one in
-     * use, which is what should happen when the model in use disappears.
+     * Retires only app-owned bundled copies. An imported or store model is never removed just
+     * because its id resembles an old bundled model. An unlisted folder is removed only when
+     * our installation preferences prove it was released from an earlier APK.
      */
     private fun retireOldModels(context: Context, catalog: ModelCatalog): Boolean {
         if (!retiredCleaned.compareAndSet(false, true)) {
             return false
         }
         var changed = false
+        val preferences = prefs(context)
         for (id in retired) {
             if (isBundled(id)) {
-                continue   // still shipped: never retire a model this build carries
+                continue
             }
-            val listed = catalog.getInstalledModels().any { it.id == id }
-            if (listed) {
-                catalog.deleteModel(id)
+            if (catalog.retireBundledModel(id, previouslyBundled = preferences.contains(KEY_INSTALLED_VERSION + id))) {
                 changed = true
-                Log.i(TAG, "Retired $id, which this build no longer carries")
+                Log.i(TAG, "Retired the app-owned bundled model $id")
             }
-            // A folder left without a catalog entry (a release that failed halfway, or a catalog already cleaned).
-            val folder = File(context.filesDir, "models/$id")
-            if (folder.exists() && folder.deleteRecursively()) {
-                changed = true
-            }
-            prefs(context).edit().remove(KEY_INSTALLED_VERSION + id).remove(KEY_DECLINED + id).apply()
+            preferences.edit().remove(KEY_INSTALLED_VERSION + id).remove(KEY_DECLINED + id).apply()
         }
         return changed
     }

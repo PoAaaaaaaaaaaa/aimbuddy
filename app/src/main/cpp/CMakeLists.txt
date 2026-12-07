@@ -176,6 +176,7 @@ set(ESP_SOURCES
     pipeline/aim_loop.cpp
     renderer/imgui_menu.cpp
     renderer/menu_widgets.cpp
+    renderer/origin_menu.cpp
     settings/settings_store.cpp
     touch/touch_link.cpp
 )

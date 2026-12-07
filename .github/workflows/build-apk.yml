@@ -76,6 +76,11 @@ jobs:
       # upload key (app/build.gradle refuses an unsigned or debug-signed one on CI,
       # because such an APK can never be upgraded over), and this repository has no
       # keystore. Pass KEYSTORE_* secrets to build one; the guard is not bypassed here.
+      # The repository's own check: one bundled model, and its registry entry agrees with the file on
+      # disk and with model.json in size, hash, title, roles and input size.
+      - name: Check the bundled model registry
+        run: python3 .github/scripts/check-bundled-models.py
+
       - name: Assemble
         run: |
           chmod +x ./gradlew

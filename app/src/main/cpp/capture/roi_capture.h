@@ -70,6 +70,10 @@ public:
     bool ingestRegion(const uint8_t* pixels, int side, int64_t captureTimeNs, const RoiRect& roi,
                       const CaptureGeometry& geometry);
 
+    /// Wakes the pipeline as soon as pixels are published, before the optional image observer runs.
+    /// Set only while capture is stopped. The callback must not block or consume the frame.
+    void setFrameReadyCallback(std::function<void()> callback) { frameReady_ = std::move(callback); }
+
     LatestMailbox<RoiFrame>& mailbox() { return mailbox_; }
     const LatestMailbox<RoiFrame>& mailbox() const { return mailbox_; }
 
@@ -83,6 +87,7 @@ private:
     std::atomic<int> modelSize_{256};
     LatestMailbox<RoiFrame> mailbox_;
     FrameObserver observer_;
+    std::function<void()> frameReady_;
     bool loggedBadFormat_ = false;
 };
 

@@ -27,6 +27,7 @@ public:
 
     bool load(const ModelFiles& files, const ModelProfile& profile) override;
     void chooseBackend(const std::function<bool()>& shouldStop) override;
+    void releaseThreadResources() override;
     bool prepare(int slot, const RoiFrame& frame) override;
     bool infer(int slot) override;
     bool decode(int slot, DetectionBatch& batch) override;

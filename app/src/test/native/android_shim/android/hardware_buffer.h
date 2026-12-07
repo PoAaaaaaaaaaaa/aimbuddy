@@ -28,6 +28,12 @@ typedef struct AHardwareBuffer_Desc {
     uint64_t rfu1;
 } AHardwareBuffer_Desc;
 
+typedef struct ARect { int32_t left, top, right, bottom; } ARect;
+#define AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM 1
+#define AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN 3ULL
+void AHardwareBuffer_describe(const AHardwareBuffer*, AHardwareBuffer_Desc*);
+int AHardwareBuffer_lock(AHardwareBuffer*, uint64_t, int32_t, const ARect*, void**);
+int AHardwareBuffer_unlock(AHardwareBuffer*, int32_t*);
 #ifdef __cplusplus
 }
 #endif

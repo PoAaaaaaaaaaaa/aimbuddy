@@ -59,8 +59,8 @@ bool readOutputShape(const int* dims, int dimCount, int* rows, int* cols);
 
 /**
  * Writes RGBA pictures into an input tensor, each channel value scaled to the colour range the input stands for (0 to
- * 1 as the models were trained, or the range an 8-bit input is quantized for), then stored as the tensor stores it. The 256 values a channel can have are converted once,
- * so a frame costs one table look-up per value.
+ * 1 as the models were trained, or the range an 8-bit input is quantized for), then stored as the tensor stores it.
+ * Float32 uses baseline NEON on AArch64; other targets and integer inputs use precomputed conversion tables.
  */
 class InputWriter {
 public:

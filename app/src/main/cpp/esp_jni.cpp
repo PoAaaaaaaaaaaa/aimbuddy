@@ -785,4 +785,23 @@ void NotifyStreamerModeChanged(bool enabled) { callBridge("onStreamerModeChanged
 /** Tells Kotlin the player pressed "Stop" in the overlay menu. Called from the overlay's render thread. */
 void NotifyStopRequested() { callBridge("onStopRequested", "()V", false, false); }
 
+// Pages are validated again in Kotlin; an unknown action cannot open an arbitrary intent.
+void NotifyOverlayAction(int action) {
+    if (!g_jvm || action < 0 || action > 3) return;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (g_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (g_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;
+    }
+    jclass bridge = env->FindClass("com/aimbuddy/NativeBridge");
+    if (bridge) {
+        jmethodID method = env->GetStaticMethodID(bridge,"onOverlayAction","(I)V");
+        if (method) env->CallStaticVoidMethod(bridge,method,static_cast<jint>(action));
+        env->DeleteLocalRef(bridge);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_jvm->DetachCurrentThread();
+}
+
 }  // extern "C"

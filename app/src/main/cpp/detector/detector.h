@@ -91,6 +91,10 @@ public:
      */
     virtual void chooseBackend(const std::function<bool()>& shouldStop) = 0;
 
+    /// Called on the inference thread before it exits. Thread-affine delegates must be released
+    /// here, so a later start does not reuse a GPU context made on a dead thread.
+    virtual void releaseThreadResources() {}
+
     /// How many frames can be inside the detector at once: one in the network, one being prepared or decoded.
     static constexpr int kStageSlots = 2;
 

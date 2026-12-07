@@ -22,6 +22,8 @@
 #include <cstring>
 #include <deque>
 #include <thread>
+#include <mutex>
+#include <string>
 
 #include "app_state.h"
 #include "core/drag_scroller.h"
@@ -30,6 +32,7 @@
 #include "imgui/imgui_impl_opengl3.h"
 #include "overlay/target_overlay.h"
 #include "renderer/menu_widgets.h"
+#include "renderer/origin_menu.h"
 #include "utils/i18n.h"
 #include "utils/logger.h"
 
@@ -41,6 +44,7 @@ namespace menu = aimbuddy::menu;
 extern "C" bool GetDetectionZoneScreenRect(float* left, float* top, float* right, float* bottom);
 extern "C" void NotifyStreamerModeChanged(bool enabled);
 extern "C" void NotifyStopRequested();
+extern "C" void NotifyOverlayAction(int action);
 
 namespace {
 
@@ -100,6 +104,11 @@ bool g_menuWasVisible = false;
 bool g_streamerModeApplied = false;
 std::chrono::steady_clock::time_point g_lastTick{};
 float g_measuredFps = 0.0f;
+aimbuddy::origin::State g_originState;
+bool g_saveRequested = false;
+std::mutex g_runtimeLabelsMutex;
+std::string g_modelName;
+std::string g_captureRoute;
 
 // What the last frame that was drawn looked like. A frame that looks the same is not drawn again, so a game with
 // nothing to show over it costs no drawing and no compositing. GL thread only.
@@ -170,6 +179,7 @@ void loadFonts(AAssetManager* assets, float pixelSize) {
     if (!addFont(assets, "fonts/NotoSansSC-Subset.ttf", pixelSize, true)) {
         LOGW("The Chinese font is missing from the app; Chinese text will show as boxes");
     }
+    addFont(assets, "fonts/OriginUI.ttf", pixelSize, true);
 }
 
 /// A colour from its 0xRRGGBB value and an opacity.
@@ -271,6 +281,8 @@ void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     char text[96];
     const bool gpu = std::strncmp(stats.backend, "GPU", 3) == 0;
     const bool colour = std::strcmp(stats.backend, "Colour") == 0;
+    const bool npu = std::strncmp(stats.backend, "NPU", 3) == 0;
+    const char* compute = stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (npu ? "NPU" : (gpu ? "GPU" : "CPU")));
     // The capture's own cost, when the root route is feeding the pipeline. It is shown beside the rest because it is
     // the number that says which half to look at: a 190 ms frame age with a 150 ms grab is a capture problem, and the
     // same age with a 150 ms inference is a model problem. Without it the two are indistinguishable from the readout,
@@ -278,11 +290,11 @@ void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     const float grabMs = aimbuddy::rootCaptureGrabMs();
     if (grabMs > 0.0f) {
         std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s  grab %.0f", stats.detectionsPerSecond,
-                      stats.frameAgeMs, stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU")),
+                      stats.frameAgeMs, compute,
                       grabMs);
     } else {
         std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs,
-                      stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU")));
+                      compute);
     }
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize();
@@ -479,6 +491,7 @@ void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCo
     style.color = clearOfTarget(
         ImGui::ColorConvertFloat4ToU32(ImVec4(settings.boxColor[0], settings.boxColor[1], settings.boxColor[2], 1.0f)), settings);
     style.thickness = static_cast<float>(settings.boxThickness);
+    style.showBoxes = settings.showBoxes;
     style.showScore = settings.showLabels;
     style.showAimPoint = settings.showAimPoint;
     style.aimZone = static_cast<aimbuddy::AimZone>(settings.aimZone);
@@ -964,295 +977,8 @@ const char* helperStatusText(const aimbuddy::AimLoop::Stats& stats) {
     }
 }
 
-/// How the colour looked for is shown, in font heights: the round dot with the colour in it, and the button that learns another.
-constexpr float kColourDotEm = 2.4f;
-constexpr float kLearnButtonEm = 2.1f;
-constexpr float kColourGapEm = 0.7f;      ///< Between the dot and the words beside it.
-constexpr float kLearnPaddingEm = 0.9f;   ///< Between the learn button's ends and its label.
-
-/// Draws the colour looked for as a round dot, or as an empty ring while none is learned. `topLeft` is the corner of the dot's square.
-void drawColourDot(const ImVec2& topLeft, float diameter, const Settings& s) {
-    ImDrawList* list = ImGui::GetWindowDrawList();
-    const ImVec2 centre(topLeft.x + 0.5f * diameter, topLeft.y + 0.5f * diameter);
-    if (!s.colourLearned) {
-        list->AddCircle(centre, 0.5f * diameter - 1.0f, ImGui::GetColorU32(ImGuiCol_TextDisabled), 0, 2.0f);
-        return;
-    }
-    float red, green, blue;
-    ImGui::ColorConvertHSVtoRGB(s.colourHue / 360.0f, std::min(1.0f, s.colourSaturation + 0.3f), 1.0f, red, green, blue);
-    list->AddCircleFilled(centre, 0.5f * diameter, ImGui::GetColorU32(ImVec4(red, green, blue, 1.0f)));
-    list->AddCircle(centre, 0.5f * diameter, IM_COL32(255, 255, 255, 70), 0, 1.5f);   // keeps a dark colour in view on the dark card
-}
-
-/**
- * Draws the dot, what is known of the colour, and the button that learns it. They share a line when the card is wide
- * enough; when it is not, the button gets a line of its own across the card. Returns true when the button was tapped.
- */
-bool drawColourRow(const Settings& s) {
-    const float font = ImGui::GetFontSize();
-    const float dot = kColourDotEm * font;
-    const float gap = kColourGapEm * font;
-    const float rowWidth = menu::ContentWidth();
-    const char* status = s.colourLearned ? T(Key::ColourLearned) : T(Key::ColourNotLearned);
-    const char* learn = T(Key::LearnColour);
-    const float buttonHeight = kLearnButtonEm * font;
-    const float buttonWidth = ImGui::CalcTextSize(learn).x + 2.0f * kLearnPaddingEm * font;
-    const bool sideBySide = dot + gap + ImGui::CalcTextSize(status).x + gap + buttonWidth <= rowWidth;
-    const menu::PillStyle style = s.colourLearned ? menu::PillStyle::kTinted : menu::PillStyle::kPrimary;   // with nothing learned, learning is the next step
-
-    const ImVec2 row = ImGui::GetCursorScreenPos();
-    drawColourDot(row, dot, s);
-    ImGui::SetCursorScreenPos(ImVec2(row.x + dot + gap, row.y + 0.5f * (dot - ImGui::GetTextLineHeight())));
-    ImGui::TextUnformatted(status);
-    ImGui::BeginDisabled(s.streamerMode);   // picking a colour draws over the game
-    bool tapped = false;
-    if (sideBySide) {
-        ImGui::SetCursorScreenPos(ImVec2(row.x + rowWidth - buttonWidth, row.y + 0.5f * (dot - buttonHeight)));
-        tapped = menu::PillButton(learn, ImVec2(buttonWidth, buttonHeight), style);
-        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + dot));   // the next control starts under the dot
-        ImGui::Dummy(ImVec2(rowWidth, 0.0f));
-    } else {
-        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + dot + ImGui::GetStyle().ItemSpacing.y));
-        tapped = menu::PillButton(learn, ImVec2(rowWidth, buttonHeight), style);
-    }
-    ImGui::EndDisabled();
-    return tapped;
-}
-
-/// What is looked for when targets are found by colour: the colour and the button that learns it, how strictly it is matched, and how to learn it.
-bool drawColourSection(Settings& s) {
-    bool changed = false;
-    ImGui::SeparatorText(T(Key::DetectColour));
-    menu::BeginCard();
-    if (drawColourRow(s)) {
-        startColourPicking();
-    }
-    menu::Divider();
-    changed |= menu::Slider(T(Key::ColourTolerance), &s.colourTolerance, 4.0f, 40.0f, "%.0f deg");
-    changed |= menu::Slider(T(Key::ColourMinHeight), &s.colourMinHeight, 10.0f, 300.0f, "%.0f px");
-    menu::EndCard();
-    menu::Footnote(T(s.streamerMode ? Key::NotInStreamerMode : Key::LearnColourHint));
-    return changed;
-}
-
-bool drawVisualsTab(Settings& s) {
-    bool changed = false;
-    changed |= ImGui::Checkbox(T(Key::ShowLabels), &s.showLabels);
-    changed |= ImGui::Checkbox(T(Key::ShowSnapLine), &s.showSnapLine);
-    if (s.showSnapLine) {
-        const char* lineStarts[] = {T(Key::SnapLineCrosshair), T(Key::SnapLineTop), T(Key::SnapLineBottom)};
-        changed |= menu::Choice(T(Key::SnapLineFrom), &s.snapLineFrom, lineStarts, 3);
-    }
-    changed |= ImGui::Checkbox(T(Key::ShowAimPoint), &s.showAimPoint);
-    changed |= ImGui::Checkbox(T(Key::ShowDetectionArea), &s.showDetectionArea);
-    changed |= ImGui::Checkbox(T(Key::ShowAimReach), &s.showAimReach);
-    changed |= ImGui::Checkbox(T(Key::ShowCount), &s.showCount);
-    changed |= ImGui::Checkbox(T(Key::ShowPerformance), &s.showPerformance);
-    ImGui::Separator();
-
-    changed |= ImGui::ColorEdit3(T(Key::BoxColor), s.boxColor, ImGuiColorEditFlags_NoInputs);
-    changed |= menu::SliderInt(T(Key::BoxThickness), &s.boxThickness, 1, 6, "%d");
-    ImGui::Separator();
-
-    if (aimbuddy::pipeline().detectsByColour()) {
-        changed |= drawColourSection(s);
-    } else {
-        changed |= menu::Slider(T(Key::Confidence), &s.confidence, 0.1f, 0.95f, "%.2f");
-    }
-    changed |= menu::Slider(T(Key::DetectionZone), &s.detectionZoneRadius, 100.0f, 650.0f, "%.0f px");
-    ImGui::Separator();
-
-    changed |= ImGui::Checkbox(T(Key::ShowAnchor), &s.showAnchor);
-    if (s.showAnchor) {
-        changed |= menu::Slider(T(Key::AnchorOpacity), &s.anchorOpacity, 0.1f, 1.0f, "%.2f");
-    }
-    ImGui::Separator();
-
-    changed |= ImGui::Checkbox(T(Key::StreamerMode), &s.streamerMode);
-    menu::Footnote(T(Key::StreamerModeHint));
-    const char* languages[] = {aimbuddy::i18n::LanguageName(0), aimbuddy::i18n::LanguageName(1),
-                               aimbuddy::i18n::LanguageName(2)};
-    if (menu::Choice(T(Key::Language), &s.language, languages, 3)) {
-        aimbuddy::i18n::SetLanguage(s.language);
-        changed = true;
-    }
-    return changed;
-}
-
-/// A button that stands alone in a page is this tall, in font heights, and as wide as the page.
-constexpr float kPageButtonEm = 2.2f;
-
-bool drawAimTab(Settings& s) {
-    bool changed = false;
-    changed |= ImGui::Checkbox(T(Key::AssistEnable), &s.assistEnabled);
-
-    const aimbuddy::AimLoop::Stats stats = aimbuddy::aimLoop().stats();
-    ImGui::TextWrapped("%s", helperStatusText(stats));
-    ImGui::Separator();
-
-    const char* zones[] = {T(Key::ZoneHead), T(Key::ZoneChest), T(Key::ZoneCentre)};
-    changed |= menu::Choice(T(Key::AimZone), &s.aimZone, zones, 3);
-    changed |= menu::Slider(T(Key::AimStrength), &s.aimStrength, 0.0f, 1.0f, "%.2f");
-    changed |= menu::Slider(T(Key::AimRadius), &s.aimFovRadius, 50.0f, 650.0f, "%.0f px");
-    const char* priorities[] = {T(Key::PriorityNearest), T(Key::PriorityLargest), T(Key::PriorityCertain)};
-    changed |= menu::Choice(T(Key::AimPriority), &s.aimPriority, priorities, 3);
-    const char* afterLanding[] = {T(Key::AfterKeepFollowing), T(Key::AfterOneCorrection)};
-    changed |= menu::Choice(T(Key::AimAfterLanding), &s.aimAfterLanding, afterLanding, 2);
-    const char* switching[] = {T(Key::SwitchSticky), T(Key::SwitchBalanced), T(Key::SwitchQuick)};
-    changed |= menu::Choice(T(Key::AimSwitching), &s.aimSwitching, switching, 3);
-
-    ImGui::SeparatorText(T(Key::PidTitle));
-    ImGui::TextWrapped("%s", T(Key::PidHint));
-    // The two numbers below only mean anything against a particular game's answer time, which the player cannot see. The
-    // aim measures it and works the two out for itself, so the sliders are only for pinning its hands.
-    changed |= ImGui::Checkbox(T(Key::AimAutoTune), &s.aimAutoTune);
-    ImGui::TextWrapped("%s", T(Key::AimAutoTuneHint));
-    ImGui::BeginDisabled(s.aimAutoTune);
-    changed |= menu::Slider(T(Key::AimIntegral), &s.aimIntegralShare, 0.0f, 1.0f, "%.2f");
-    changed |= menu::Slider(T(Key::AimDerivative), &s.aimDerivativeShare, 0.0f, 6.0f, "%.2f");
-    ImGui::EndDisabled();
-
-    ImGui::SeparatorText(T(Key::DistanceTitle));
-    ImGui::TextWrapped("%s", T(Key::DistanceHint));
-    changed |= menu::Slider(T(Key::AimNearHeight), &s.aimNearHeightPx, 20.0f, 600.0f, "%.0f px");
-    changed |= menu::Slider(T(Key::AimFarHeight), &s.aimFarHeightPx, 10.0f, 200.0f, "%.0f px");
-    changed |= menu::Slider(T(Key::AimFarHeadPosition), &s.aimFarHeadPosition, 0.0f, 1.0f, "%.2f");
-
-    ImGui::SeparatorText(T(Key::CalibrationTitle));
-    ImGui::TextWrapped("%s", T(Key::CalibrationHint));
-    changed |= menu::Slider(T(Key::CameraSensitivity), &s.sceneGain, 0.2f, 6.0f, "%.2f");
-    changed |= menu::Slider(T(Key::ResponseDelay), &s.actuationDelayMs, 0.0f, 200.0f, "%.0f ms");
-    changed |= ImGui::Checkbox(T(Key::InvertVertical), &s.invertY);
-
-    ImGui::SeparatorText(T(Key::TouchAreaTitle));
-    ImGui::TextWrapped("%s", T(Key::TouchAreaHint));
-    const ImVec2 buttonSize(menu::ContentWidth(), kPageButtonEm * ImGui::GetFontSize());
-    ImGui::BeginDisabled(s.streamerMode);   // the editor draws over the game
-    if (menu::PillButton(T(Key::MoveTouchArea), buttonSize, menu::PillStyle::kTinted)) {
-        openZoneEditor();
-    }
-    ImGui::EndDisabled();
-    if (menu::PillButton(T(Key::ResetTouchArea), buttonSize, menu::PillStyle::kTinted)) {
-        resetZone(s);
-        changed = true;
-    }
-    if (s.streamerMode) {
-        menu::Footnote(T(Key::NotInStreamerMode));
-    }
-    if (ImGui::CollapsingHeader(T(Key::FineTune))) {
-        changed |= menu::Slider(T(Key::AnchorX), &s.anchorX, 0.05f, 0.95f, "%.2f");
-        changed |= menu::Slider(T(Key::AnchorY), &s.anchorY, 0.05f, 0.95f, "%.2f");
-        changed |= menu::Slider(T(Key::AnchorSize), &s.anchorRadius, 50.0f, 500.0f, "%.0f px");
-    }
-    return changed;
-}
-
-/// Resets everything but the language to how it starts, once the button has been pressed twice.
-bool drawResetAllButton(Settings& s) {
-    static double armedUntil = 0.0;   // while ImGui's clock is before this, the next press confirms
-    const bool armed = ImGui::GetTime() < armedUntil;
-    const ImVec2 size(menu::ContentWidth(), kPageButtonEm * ImGui::GetFontSize());
-    const menu::PillStyle style = armed ? menu::PillStyle::kDanger : menu::PillStyle::kTinted;   // it turns red when it asks again
-    if (!menu::PillButton(armed ? T(Key::ResetAllConfirm) : T(Key::ResetAllSettings), size, style)) {
-        return false;
-    }
-    if (!armed) {
-        armedUntil = ImGui::GetTime() + 4.0;
-        return false;
-    }
-    armedUntil = 0.0;
-    s = s.resetKeepingLanguage();
-    return true;
-}
-
-bool drawInfoTab(Settings& s, int bodyCount) {
-    const aimbuddy::DetectionPipeline::Stats stats = aimbuddy::pipeline().stats();
-    ImGui::TextUnformatted(T(Key::InfoTitle));
-    ImGui::TextUnformatted(T(Key::InfoVersion));
-    ImGui::Text("%s: %.0f", T(Key::InfoOverlayFps), g_measuredFps);
-    ImGui::Text("%s: %.0f", T(Key::InfoDetectionsPerSecond), stats.detectionsPerSecond);
-    ImGui::Text("%s: %.0f ms (%s)", T(Key::InfoDelay), stats.frameAgeMs, stats.backend);
-    // Only the ONNX format can end up here with something to say: its NPU either takes the graph or quietly leaves it to
-    // the CPU, and a run that is twenty times slower than it should be needs to be explained rather than just reported.
-    if (stats.backendNote != nullptr && stats.backendNote[0] != '\0') {
-        ImGui::TextWrapped("%s", stats.backendNote);
-    }
-    ImGui::Text("%s: %d", T(Key::InfoTargets), bodyCount);
-    ImGui::Text("%s: %dx%d", T(Key::InfoScreen), g_windowWidth, g_windowHeight);
-    ImGui::TextDisabled("github.com/1337XCode/AimBuddy");
-    ImGui::Separator();
-    ImGui::TextWrapped("%s", T(Key::InfoTip));
-    ImGui::Spacing();
-    return drawResetAllButton(s);
-}
-
-/// The footer's buttons are this tall, in font heights: tall enough for a thumb.
-constexpr float kFooterButtonEm = 2.4f;
-
-/// The room, in font heights, between the page and the footer's buttons. The divider is in it.
-constexpr float kFooterGapEm = 0.4f;
-
-/// The height the footer takes under the page: the gap with its divider, and the buttons.
-float footerHeight() {
-    return ImGui::GetStyle().ItemSpacing.y + (kFooterGapEm + kFooterButtonEm) * ImGui::GetFontSize();
-}
-
-/// Draws the divider and, under it, Close and Stop as two buttons of one width. Close sets `open` to false.
-void drawFooter(bool* open) {
-    const float font = ImGui::GetFontSize();
-    const ImGuiStyle& style = ImGui::GetStyle();
-
-    // A line across the whole window says that what is under it stays put while the page scrolls.
-    const ImVec2 windowPosition = ImGui::GetWindowPos();
-    const float dividerY = ImGui::GetCursorScreenPos().y - 0.5f * style.ItemSpacing.y;
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(windowPosition.x, dividerY),
-                                        ImVec2(windowPosition.x + ImGui::GetWindowWidth(), dividerY),
-                                        ImGui::GetColorU32(ImGuiCol_Border));
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + kFooterGapEm * font);
-
-    const ImVec2 size(0.5f * (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x), kFooterButtonEm * font);
-    if (menu::PillButton(T(Key::Close), size, menu::PillStyle::kPrimary)) {
-        *open = false;
-    }
-    ImGui::SameLine();
-    if (menu::PillButton(T(Key::StopService), size, menu::PillStyle::kDanger)) {
-        NotifyStopRequested();
-    }
-}
-
-/**
- * Runs `drawPage` in a scrolling area of its own that fills the room between the tabs and the footer. Each tab has
- * one, so that it keeps its place when the player switches away and back, and the tabs themselves never scroll off.
- * Returns what `drawPage` returns: true if a setting changed.
- */
-template <typename DrawPage>
-bool drawScrollingPage(const char* id, DrawPage&& drawPage) {
-    ImGui::BeginChild(id, ImVec2(0, -footerHeight()), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
-
-    // A finger that goes down on the page may scroll it. Not on the scrollbar, which takes the finger itself (its grab
-    // is wider than it looks, so the strip is too), and not while a list is open, which takes every touch.
-    const ImVec2 position = ImGui::GetWindowPos();
-    const ImVec2 size = ImGui::GetWindowSize();
-    const float scrollbarStrip = ImGui::GetStyle().ScrollbarSize + ImGui::GetFontSize();
-    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
-        g_scroller.setArea(0.0f, 0.0f, 0.0f, 0.0f);
-    } else {
-        g_scroller.setArea(position.x, position.y, position.x + size.x - scrollbarStrip, position.y + size.y);
-    }
-
-    const bool changed = drawPage();
-    if (g_pendingScrollPx != 0.0f) {
-        ImGui::SetScrollY(ImGui::GetScrollY() + g_pendingScrollPx);
-        g_pendingScrollPx = 0.0f;
-    }
-    ImGui::EndChild();
-    return changed;
-}
-
-/// How big the menu opens: most of the window's height, and a share of its width that is never narrower than a phone's short side allows.
-ImVec2 defaultMenuSize(const ImVec2& windowSize) {
-    return ImVec2(std::max(dp(300.0f), std::min(windowSize.x * 0.46f, dp(440.0f))),
-                  std::max(dp(280.0f), std::min(windowSize.y * 0.90f, dp(560.0f))));
+ImVec2 defaultMenuSize(const ImVec2& viewport) {
+    return aimbuddy::origin::WindowSize(viewport,g_dp,aimbuddy::settingsStore().get().overlayScale);
 }
 
 /// Where a menu of this size goes: beside the floating icon, on the side that has the room, and inside the window.
@@ -1276,7 +1002,8 @@ void publishMenuBounds(const ImVec2& windowSize) {
         std::copy(std::begin(g_menuRect), std::end(g_menuRect), rect);
     } else {
         const ImVec2 size = defaultMenuSize(windowSize);
-        const ImVec2 position = menuPositionFor(size, windowSize);
+        const Settings settings=aimbuddy::settingsStore().get();
+        const ImVec2 position = aimbuddy::origin::WindowPosition(settings,windowSize,size,menuPositionFor(size, windowSize));
         rect[0] = position.x;
         rect[1] = position.y;
         rect[2] = position.x + size.x;
@@ -1289,50 +1016,63 @@ void publishMenuBounds(const ImVec2& windowSize) {
     g_menuBounds[3].store(static_cast<int>(std::ceil(rect[3])), std::memory_order_relaxed);
 }
 
-/// Draws the menu beside the floating icon. Returns true if a setting changed.
+/// Draws the Origin-style shell while editing the real settings snapshot.
 bool drawMenu(Settings& settings, int bodyCount) {
-    const ImVec2 windowSize = ImGui::GetIO().DisplaySize;
-    if (!g_menuWasVisible || g_menuSize.x <= 0.0f || g_menuSize.y <= 0.0f) {
-        g_menuSize = defaultMenuSize(windowSize);
+    namespace ui = aimbuddy::origin;
+    const ImVec2 viewport = ImGui::GetIO().DisplaySize;
+    const ImVec2 size=ui::WindowSize(viewport,g_dp,settings.overlayScale);
+    ui::Runtime state;
+    const auto stats=aimbuddy::pipeline().stats();
+    const auto touch=aimbuddy::aimLoop().stats();
+    state.running=aimbuddy::pipeline().isRunning();
+    state.colourDetection=aimbuddy::pipeline().detectsByColour();
+    state.helperConnected=touch.helperConnected;
+    state.fingerDown=touch.fingerDown;
+    state.lockedTrack=touch.lockedTrack;
+    state.targets=bodyCount;
+    state.inputSize=aimbuddy::pipeline().modelInputSize();
+    state.classes=aimbuddy::pipeline().profile().declaredClassCount;
+    state.renderFps=g_measuredFps;
+    state.detectionFps=stats.detectionsPerSecond;
+    state.frameAgeMs=stats.frameAgeMs;
+    state.inferenceMs=stats.inferenceMs;
+    state.captureWaitMs=stats.captureWaitMs;
+    state.preprocessMs=stats.preprocessMs;
+    state.queueMs=stats.queueMs;
+    state.resultWaitMs=stats.resultWaitMs;
+    state.decodeMs=stats.decodeMs;
+    state.trackingMs=stats.trackingMs;
+    state.observerMs=stats.observerMs;
+    state.captureGrabMs=aimbuddy::rootCaptureGrabMs();
+    state.replacedFrames=stats.replacedFrames;
+    state.backend=stats.backend;
+    state.backendNote=stats.backendNote;
+    state.touchStatus=helperStatusText(touch);
+    state.version=AIMBUDDY_VERSION;
+    {
+        std::lock_guard<std::mutex> lock(g_runtimeLabelsMutex);
+        state.modelName=g_modelName;
+        state.captureRoute=g_captureRoute;
     }
-
-    ImGui::SetNextWindowPos(menuPositionFor(g_menuSize, windowSize), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(g_menuSize, ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(dp(280.0f), dp(240.0f)), ImVec2(windowSize.x - dp(4.0f), windowSize.y - dp(4.0f)));
-
-    bool changed = false;
-    bool open = true;
-    // In streamer mode the menu keeps the size it has, so that the secure window Kotlin puts over it always matches.
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | (settings.streamerMode ? ImGuiWindowFlags_NoResize : 0);
-    if (ImGui::Begin(T(Key::AppTitle), &open, flags)) {
-        g_menuSize = ImGui::GetWindowSize();
-        const ImVec2 position = ImGui::GetWindowPos();
-        g_menuRect[0] = position.x;
-        g_menuRect[1] = position.y;
-        g_menuRect[2] = position.x + g_menuSize.x;
-        g_menuRect[3] = position.y + g_menuSize.y;
-
-        if (ImGui::BeginTabBar("##MenuTabs", ImGuiTabBarFlags_FittingPolicyResizeDown)) {
-            if (ImGui::BeginTabItem(T(Key::TabVisuals))) {
-                changed |= drawScrollingPage("##VisualsPage", [&] { return drawVisualsTab(settings); });
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem(T(Key::TabAim))) {
-                changed |= drawScrollingPage("##AimPage", [&] { return drawAimTab(settings); });
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem(T(Key::TabInfo))) {
-                changed |= drawScrollingPage("##InfoPage", [&] { return drawInfoTab(settings, bodyCount); });
-                ImGui::EndTabItem();
-            }
-            ImGui::EndTabBar();
-        }
-        drawFooter(&open);
+    const ui::Result result=ui::Draw(g_originState,settings,state,viewport,g_dp,menuPositionFor(size,viewport),g_pendingScrollPx);
+    g_menuRect[0]=result.bounds.x;g_menuRect[1]=result.bounds.y;
+    g_menuRect[2]=result.bounds.z;g_menuRect[3]=result.bounds.w;
+    g_menuSize=ImVec2(result.bounds.z-result.bounds.x,result.bounds.w-result.bounds.y);
+    g_scroller.setArea(result.scrollArea.x,result.scrollArea.y,result.scrollArea.z,result.scrollArea.w);
+    bool changed=result.changed;
+    switch(result.action) {
+        case ui::Action::Save:g_saveRequested=true;break;
+        case ui::Action::EditTouchArea:openZoneEditor();break;
+        case ui::Action::ResetTouchArea:resetZone(settings);changed=true;break;
+        case ui::Action::LearnColour:startColourPicking();break;
+        case ui::Action::OpenHome:NotifyOverlayAction(0);g_menuVisible=false;break;
+        case ui::Action::OpenModels:NotifyOverlayAction(1);g_menuVisible=false;break;
+        case ui::Action::OpenTouch:NotifyOverlayAction(2);g_menuVisible=false;break;
+        case ui::Action::OpenSettings:NotifyOverlayAction(3);g_menuVisible=false;break;
+        case ui::Action::Stop:NotifyStopRequested();break;
+        case ui::Action::None:break;
     }
-    ImGui::End();
-    if (!open) {
-        g_menuVisible.store(false, std::memory_order_relaxed);
-    }
+    if(!result.open)g_menuVisible=false;
     return changed;
 }
 
@@ -1520,6 +1260,12 @@ Java_com_aimbuddy_OverlayNative_drawFrame(JNIEnv* /* env */, jclass /* clazz */)
             std::fill(std::begin(g_menuRect), std::end(g_menuRect), 0.0f);
             resetTouch();
         }
+        if(g_saveRequested) {
+            g_saveRequested=false;
+            aimbuddy::origin::Notice(g_originState,aimbuddy::settingsStore().saveIfChanged(aimbuddy::settingsPath())
+                ? (settings.language==1?"配置已保存":"Settings saved")
+                : (settings.language==1?"保存失败，请检查存储权限":"Save failed; check storage"));
+        }
         saveSettingsWhenDue();
         publishMenuBounds(ImGui::GetIO().DisplaySize);
 
@@ -1657,4 +1403,17 @@ Java_com_aimbuddy_OverlayNative_detach(JNIEnv* /* env */, jclass /* clazz */) {
         g_backendReady = false;
     }
     LOGI("Overlay detached");
+}
+// Service status labels are updated on its thread, copied once per visible menu frame.
+extern "C" JNIEXPORT void JNICALL
+Java_com_aimbuddy_OverlayNative_setRuntimeInfo(JNIEnv* env,jclass,jstring model,jstring capture) {
+    const auto read=[env](jstring text) {
+        if(!text)return std::string();
+        const char* value=env->GetStringUTFChars(text,nullptr);
+        std::string copy=value?value:"";
+        if(value)env->ReleaseStringUTFChars(text,value);
+        return copy;
+    };
+    std::lock_guard<std::mutex> lock(g_runtimeLabelsMutex);
+    g_modelName=read(model);g_captureRoute=read(capture);
 }

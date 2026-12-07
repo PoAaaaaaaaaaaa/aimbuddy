@@ -29,6 +29,13 @@ int64_t steadyNowNs() {
  */
 template <typename Settings_, typename Visitor>
 void visitFields(Settings_& s, Visitor&& visit) {
+    visit("overlayDark", s.overlayDark);
+    visit("overlayLocked", s.overlayLocked);
+    visit("overlayScale", s.overlayScale);
+    visit("overlayOpacity", s.overlayOpacity);
+    visit("overlayX", s.overlayX);
+    visit("overlayY", s.overlayY);
+    visit("showBoxes", s.showBoxes);
     visit("boxColorR", s.boxColor[0]);
     visit("boxColorG", s.boxColor[1]);
     visit("boxColorB", s.boxColor[2]);
@@ -188,6 +195,10 @@ std::map<std::string, std::string> readLines(const std::string& text) {
 }  // namespace
 
 void Settings::clamp() {
+    overlayScale = clampTo(std::isfinite(overlayScale) ? overlayScale : 1.0f, 0.75f, 1.35f);
+    overlayOpacity = clampTo(std::isfinite(overlayOpacity) ? overlayOpacity : 0.96f, 0.65f, 1.0f);
+    overlayX = std::isfinite(overlayX) && overlayX >= 0 ? clampTo(overlayX, 0.0f, 1.0f) : -1.0f;
+    overlayY = std::isfinite(overlayY) && overlayY >= 0 ? clampTo(overlayY, 0.0f, 1.0f) : -1.0f;
     for (float& channel : boxColor) {
         channel = clampTo(channel, 0.0f, 1.0f);
     }
