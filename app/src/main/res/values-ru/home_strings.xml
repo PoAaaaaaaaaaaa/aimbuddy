@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_eyebrow">ИГРАЙ ПО-СВОЕМУ</string>
+    <string name="home_hero_label">ВСЁ ДЛЯ НОВОЙ ИГРЫ</string>
+    <string name="home_title_ready">Немного заботы.\nБольше внимания.</string>
+    <string name="home_title_running">В игре.\nВсё под контролем.</string>
+    <string name="home_title_starting">Всё готовится.</string>
+    <string name="home_title_stopping">Завершаем работу.</string>
+    <string name="home_title_failed">Остался один шаг.</string>
+    <string name="home_start">Начать сеанс</string>
+    <string name="home_stop">Остановить сеанс</string>
+    <string name="home_cancel_start">Отменить запуск</string>
+    <string name="home_start_note">Разрешите захват экрана и перейдите в игру.</string>
+    <string name="home_running_note">Плавающее меню доступно прямо в игре.</string>
+    <string name="home_quick_actions">Ваши настройки</string>
+    <string name="home_configured">Готово</string>
+    <string name="home_needs_setup">Настроить</string>
+    <string name="home_settings_hint">Рамки, обнаружение, помощь и оформление</string>
+    <string name="home_session">Сведения о сеансе</string>
+    <string name="home_expand">Показать сведения</string>
+    <string name="home_collapse">Скрыть сведения</string>
+    <string name="home_footer">Ваша модель и ваши настройки для следующей игры.</string>
+    <string name="home_touch_blocked">Сенсорный экран занят</string>
+    <string name="home_touch_connected">Подключено</string>
+    <string name="home_component_info">Сведения о компонентах</string>
+    <string name="home_shizuku_help_title">Настройка касаний</string>
+    <string name="home_shizuku_help">1. Установите Shizuku из доверенного источника и откройте его.\n\n2. Запустите через беспроводную отладку или root и разрешите доступ AimBuddy.\n\n3. Вернитесь и проверьте касания. На устройстве с root можно сразу выбрать Root. Без этих способов обнаружение работает, но прицел не перемещается.</string>
+</resources>

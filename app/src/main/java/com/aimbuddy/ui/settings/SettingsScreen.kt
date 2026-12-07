@@ -3,12 +3,10 @@ package com.aimbuddy.ui.settings
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -19,15 +17,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.aimbuddy.BuildConfig
-import com.aimbuddy.Project
 import com.aimbuddy.R
 import com.aimbuddy.ui.Appearance
 import com.aimbuddy.ui.SettingsView
-import com.aimbuddy.ui.home.updateProblemText
 import com.aimbuddy.ui.components.Chevron
 import com.aimbuddy.ui.components.Group
 import com.aimbuddy.ui.components.GroupScope
@@ -43,7 +38,6 @@ import com.aimbuddy.ui.theme.Accent
 import com.aimbuddy.ui.theme.AppTheme
 import com.aimbuddy.ui.theme.Space
 import com.aimbuddy.ui.theme.ThemeMode
-import com.aimbuddy.update.UpdateStatus
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -66,6 +60,8 @@ private val BoxColors = listOf(
 
 /** The third-party parts the app is built from, with the license each one comes under. */
 private val Notices = listOf(
+    "Based on AimBuddy" to "AimBuddy Community Free Use License v1.0",
+    "ONNX Runtime" to "MIT, Microsoft",
     "NCNN" to "BSD 3-Clause, Tencent",
     "LiteRT (TensorFlow Lite)" to "Apache 2.0, Google",
     "Dear ImGui" to "MIT, Omar Cornut",
@@ -74,7 +70,6 @@ private val Notices = listOf(
     "Kotlin coroutines" to "Apache 2.0, JetBrains",
     "Geist" to "SIL Open Font License 1.1, Vercel",
     "Noto Sans SC" to "SIL Open Font License 1.1, Google",
-    "Octicons" to "MIT, GitHub",
     "YOLO26" to "AGPL-3.0, Ultralytics",
 )
 
@@ -86,9 +81,6 @@ class SettingsActions(
     val setThemeMode: (ThemeMode) -> Unit,
     val setAccent: (Accent) -> Unit,
     val reset: () -> Unit,
-    val openUrl: (String) -> Unit,
-    val updateAction: () -> Unit,
-    val setAutoUpdateCheck: (Boolean) -> Unit,
     val openTouchAccess: () -> Unit,
 )
 
@@ -100,8 +92,6 @@ class SettingsActions(
 fun SettingsScreen(
     settings: SettingsView,
     appearance: Appearance,
-    updateStatus: UpdateStatus,
-    autoUpdateCheck: Boolean,
     actions: SettingsActions,
     listState: LazyStaggeredGridState,
     onBack: () -> Unit,
@@ -122,7 +112,7 @@ fun SettingsScreen(
         item { CameraGroup(settings, actions) }
         item { TouchGroup(settings, actions) }
         item { AppGroup(settings, appearance, actions) }
-        item { AboutGroup(updateStatus, autoUpdateCheck, actions, onShowNotices = { showNotices = true }) }
+        item { AboutGroup(onShowNotices = { showNotices = true }) }
         item {
             Group {
                 row {
@@ -444,9 +434,9 @@ private fun AppGroup(settings: SettingsView, appearance: Appearance, actions: Se
     }
 }
 
-/** Which version this is, whether there is a newer one, where the source is, and under what terms it is shared. */
+/** Version and local component information. No source, release or repository links. */
 @Composable
-private fun AboutGroup(updateStatus: UpdateStatus, autoUpdateCheck: Boolean, actions: SettingsActions, onShowNotices: () -> Unit) {
+private fun AboutGroup(onShowNotices: () -> Unit) {
     Group(title = stringResource(R.string.settings_about)) {
         row {
             ListRow(
@@ -456,43 +446,7 @@ private fun AboutGroup(updateStatus: UpdateStatus, autoUpdateCheck: Boolean, act
         }
         row {
             ListRow(
-                title = stringResource(R.string.about_updates),
-                trailing = { RowValue(updateText(updateStatus)) },
-                onClick = actions.updateAction,
-            )
-        }
-        row {
-            SwitchRow(
-                title = stringResource(R.string.s_auto_update),
-                checked = autoUpdateCheck,
-                onCheckedChange = actions.setAutoUpdateCheck,
-            )
-        }
-        row {
-            ListRow(
-                title = stringResource(R.string.about_source),
-                leading = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_github),
-                        contentDescription = null,
-                        tint = AppTheme.palette.textDim,
-                        modifier = Modifier.size(Space.l),
-                    )
-                },
-                trailing = { Chevron() },
-                onClick = { actions.openUrl(Project.URL) },
-            )
-        }
-        row {
-            ListRow(
-                title = stringResource(R.string.about_license),
-                trailing = { Chevron() },
-                onClick = { actions.openUrl(Project.LICENSE_URL) },
-            )
-        }
-        row {
-            ListRow(
-                title = stringResource(R.string.about_notices),
+                title = stringResource(R.string.home_component_info),
                 trailing = { Chevron() },
                 onClick = onShowNotices,
             )
@@ -500,25 +454,12 @@ private fun AboutGroup(updateStatus: UpdateStatus, autoUpdateCheck: Boolean, act
     }
 }
 
-/** What the updates row says about where the update stands. */
-@Composable
-private fun updateText(status: UpdateStatus): String = when (status) {
-    UpdateStatus.Unknown -> stringResource(R.string.about_updates_check)
-    UpdateStatus.Checking -> stringResource(R.string.about_updates_checking)
-    UpdateStatus.UpToDate -> stringResource(R.string.about_updates_up_to_date)
-    is UpdateStatus.Available -> stringResource(R.string.about_updates_available, status.info.version)
-    is UpdateStatus.Downloading -> stringResource(R.string.update_downloading)
-    is UpdateStatus.ReadyToInstall -> stringResource(R.string.update_ready)
-    is UpdateStatus.Installing -> stringResource(R.string.update_installing)
-    is UpdateStatus.Failed -> stringResource(updateProblemText(status.problem))
-}
-
 /** The third-party parts the app is built from, with their licenses. */
 @Composable
 private fun NoticesDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.about_notices)) },
+        title = { Text(stringResource(R.string.home_component_info)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 Notices.forEach { (name, license) ->

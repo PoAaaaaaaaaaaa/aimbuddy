@@ -53,23 +53,8 @@
     <string name="touch_fail_busy">Сенсорный экран занят другой программой.</string>
     <string name="touch_fail_unreachable">Помощник касаний не запустился.</string>
     <string name="touch_allow_in_shizuku">Откройте Shizuku и разрешите AimBuddy в его списке приложений.</string>
-    <string name="open_source">Бесплатно и с открытым кодом</string>
 
     <!-- Обновления -->
-    <string name="update_available_title">Доступно обновление</string>
-    <string name="update_downloading">Загрузка обновления</string>
-    <string name="update_ready">Готово к установке</string>
-    <string name="update_installing">Установка обновления</string>
-    <string name="update_action_update">Обновить</string>
-    <string name="update_action_install">Установить</string>
-    <string name="update_action_retry">Повторить</string>
-    <string name="update_failed_unreachable">Не удаётся связаться с GitHub.</string>
-    <string name="update_failed_not_verified">Не удалось проверить загруженный файл.</string>
-    <string name="update_failed_not_installed">Не удалось установить обновление.</string>
-    <string name="update_failed_different_signer">Обновление подписано другим ключом.</string>
-    <string name="update_failed_different_signer_hint">Android не может установить его поверх этой копии. Один раз удалите AimBuddy, затем установите обновление с GitHub.</string>
-    <string name="update_action_releases">Релизы</string>
-    <string name="update_allow_installs">Разрешите AimBuddy устанавливать приложения и вернитесь.</string>
 
     <!-- Запуск -->
     <string name="overlay_title">Разрешите показ поверх других приложений</string>
@@ -222,15 +207,7 @@
     <string name="color_indigo">Индиго</string>
     <string name="color_graphite">Графитовый</string>
     <string name="about_version">Версия</string>
-    <string name="about_source">Исходный код на GitHub</string>
-    <string name="about_license">Лицензия</string>
     <string name="about_notices">Уведомления об открытом коде</string>
-    <string name="about_updates">Обновления</string>
-    <string name="about_updates_check">Проверить</string>
-    <string name="about_updates_checking">Проверка</string>
-    <string name="about_updates_up_to_date">Установлена последняя версия</string>
-    <string name="about_updates_available">Доступно %1$s</string>
-    <string name="s_auto_update">Проверять обновления автоматически</string>
     <string name="back">Назад</string>
 
     <!-- Уведомление -->
@@ -242,9 +219,5 @@
     <string name="overlay_button_description">Меню AimBuddy. Удерживайте, чтобы остановить.</string>
 
     <!-- Первый запуск -->
-    <string name="notice_title">Бесплатно и с открытым кодом</string>
-    <string name="notice_message">AimBuddy ничего не стоит. Если вы за него заплатили, вас обманули.</string>
-    <string name="notice_open_github">Открыть GitHub</string>
-    <string name="notice_dismiss">Понятно</string>
     <string name="no_browser">Браузер не найден.</string>
 </resources>

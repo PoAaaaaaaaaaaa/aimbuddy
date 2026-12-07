@@ -63,9 +63,6 @@ import com.aimbuddy.ui.touch.TouchAccessActions
 import com.aimbuddy.ui.touch.TouchAccessScreen
 import com.aimbuddy.ui.theme.AimBuddyTheme
 import com.aimbuddy.ui.theme.AppTheme
-import com.aimbuddy.update.UpdateProblem
-import com.aimbuddy.update.UpdateState
-import com.aimbuddy.update.UpdateStatus
 import rikka.shizuku.Shizuku
 
 /** The screens the app moves between. */
@@ -89,7 +86,7 @@ class MainActivity : AppCompatActivity() {
 
     // Dialogs that belong to the start flow.
     private var showOverlayDialog by mutableStateOf(false)
-    private var showNotice by mutableStateOf(false)
+    private var showShizukuHelp by mutableStateOf(false)
 
     private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener { runOnUiThread { refreshTouchAccess() } }
     private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener { runOnUiThread { refreshTouchAccess() } }
@@ -135,15 +132,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    // Back from the page where installing apps from AimBuddy is allowed: carry on with the update if it was.
-    private val installPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            val ready = UpdateState.status.value as? UpdateStatus.ReadyToInstall
-            if (ready != null && packageManager.canRequestPackageInstalls()) {
-                viewModel.installUpdate(ready)
-            }
-        }
-
     // Importing a model: a .tflite file on its own, or the .param file and then the matching .bin file.
     private val importModelLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && viewModel.onModelFilePicked(uri)) {
@@ -173,8 +161,6 @@ class MainActivity : AppCompatActivity() {
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
         Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
-        viewModel.checkForUpdate(manual = false)
-        showNotice = !getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(PREF_NOTICE_SHOWN, false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -251,23 +237,12 @@ class MainActivity : AppCompatActivity() {
         val appearance by viewModel.appearance.collectAsStateWithLifecycle()
         val touchAccess by viewModel.touchAccess.collectAsStateWithLifecycle()
         val touchTest by viewModel.touchTest.collectAsStateWithLifecycle()
-        val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
-        val autoUpdateCheck by viewModel.autoUpdateCheck.collectAsStateWithLifecycle()
         val snackbar = remember { SnackbarHostState() }
         val context = LocalContext.current
 
         LaunchedEffect(Unit) {
             viewModel.messages.collect { message ->
                 snackbar.showSnackbar(context.getString(message.resId, *message.args.toTypedArray()))
-            }
-        }
-        LaunchedEffect(Unit) {
-            // The installer opens by itself only while the player is looking at AimBuddy and the assist is off:
-            // an update replaces the app, and that must never happen under a game. Otherwise the banner offers Install.
-            viewModel.installRequests.collect {
-                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !AssistState.state.value.isActive) {
-                    beginInstall(it)
-                }
             }
         }
         BackHandler(enabled = screen != Screen.HOME) { screen = if (screen == Screen.TOUCH) touchReturn else Screen.HOME }
@@ -289,7 +264,6 @@ class MainActivity : AppCompatActivity() {
                         modelName = models.installed.firstOrNull { it.id == models.activeId }?.title,
                         detectsByColour = detectsByColour,
                         touchAccess = touchAccess,
-                        updateStatus = updateStatus,
                         onStart = {
                             if (models.activeId == null && !detectsByColour) {
                                 // Nothing to detect with yet: the store is where the first model comes from.
@@ -309,8 +283,6 @@ class MainActivity : AppCompatActivity() {
                             touchReturn = Screen.HOME
                             screen = Screen.TOUCH
                         },
-                        onOpenProject = { openUrl(Project.URL) },
-                        onUpdate = { updateAction() },
                     )
                     Screen.MODELS -> ModelsScreen(
                         state = models,
@@ -326,8 +298,6 @@ class MainActivity : AppCompatActivity() {
                     Screen.SETTINGS -> SettingsScreen(
                         settings = settings,
                         appearance = appearance,
-                        updateStatus = updateStatus,
-                        autoUpdateCheck = autoUpdateCheck,
                         actions = SettingsActions(
                             set = viewModel::setSetting,
                             setAll = viewModel::setSettings,
@@ -335,9 +305,6 @@ class MainActivity : AppCompatActivity() {
                             setThemeMode = viewModel::setThemeMode,
                             setAccent = viewModel::setAccent,
                             reset = viewModel::resetSettings,
-                            openUrl = { url -> openUrl(url) },
-                            updateAction = { updateAction() },
-                            setAutoUpdateCheck = viewModel::setAutoUpdateCheck,
                             openTouchAccess = {
                                 touchReturn = Screen.SETTINGS
                                 screen = Screen.TOUCH
@@ -355,7 +322,7 @@ class MainActivity : AppCompatActivity() {
                             setRoute = { viewModel.setSetting("touchBackend", it) },
                             allowShizuku = { allowShizuku() },
                             openShizuku = { openShizuku() },
-                            openShizukuGuide = { openUrl(Project.SHIZUKU_GUIDE_URL) },
+                            openShizukuGuide = { showShizukuHelp = true },
                             runTest = viewModel::testTouchAccess,
                         ),
                         onBack = { screen = touchReturn },
@@ -363,13 +330,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             SnackbarHost(hostState = snackbar, modifier = Modifier.align(Alignment.BottomCenter))
-            Dialogs(homeShowing = screen == Screen.HOME)
+            Dialogs()
         }
     }
 
-    /** The dialogs of the start flow and the first-run notice. The notice waits for the home screen, so it never covers the models guide. */
+    /** Permission and local setup help, without external project navigation. */
     @Composable
-    private fun Dialogs(homeShowing: Boolean) {
+    private fun Dialogs() {
         val palette = AppTheme.palette
         if (showOverlayDialog) {
             AlertDialog(
@@ -391,29 +358,18 @@ class MainActivity : AppCompatActivity() {
                 shape = MaterialTheme.shapes.medium,
             )
         }
-        if (showNotice && homeShowing) {
+        if (showShizukuHelp) {
             AlertDialog(
-                onDismissRequest = { dismissNotice() },
-                title = { Text(stringResource(R.string.notice_title)) },
-                text = { Text(stringResource(R.string.notice_message)) },
+                onDismissRequest = { showShizukuHelp = false },
+                title = { Text(stringResource(R.string.home_shizuku_help_title)) },
+                text = { Text(stringResource(R.string.home_shizuku_help)) },
                 confirmButton = {
-                    TextButton(onClick = {
-                        dismissNotice()
-                        openUrl(Project.URL)
-                    }) { Text(stringResource(R.string.notice_open_github)) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { dismissNotice() }) { Text(stringResource(R.string.notice_dismiss)) }
+                    TextButton(onClick = { showShizukuHelp = false }) { Text(stringResource(R.string.dialog_close)) }
                 },
                 containerColor = palette.surface,
                 shape = MaterialTheme.shapes.medium,
             )
         }
-    }
-
-    private fun dismissNotice() {
-        showNotice = false
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(PREF_NOTICE_SHOWN, true).apply()
     }
 
     /** Whether the player has been taken to the models screen to get a first model. */
@@ -564,7 +520,7 @@ class MainActivity : AppCompatActivity() {
     private fun openShizuku() {
         val launch = packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
         if (launch == null) {
-            openUrl(Project.SHIZUKU_GUIDE_URL)
+            showShizukuHelp = true
             return
         }
         startActivity(launch)
@@ -597,40 +553,6 @@ class MainActivity : AppCompatActivity() {
         AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
     }
 
-    /** What a tap on the update row does: fetch the update, install it, or look again, as the state calls for. */
-    private fun updateAction() {
-        when (val status = UpdateState.status.value) {
-            is UpdateStatus.Available -> viewModel.startUpdate()
-            is UpdateStatus.Failed -> when {
-                // Trying again cannot change which key signed the update: the way on is the releases page.
-                status.problem == UpdateProblem.DIFFERENT_SIGNER -> openUrl(Project.RELEASES_PAGE_URL)
-                status.info != null -> viewModel.startUpdate()
-                else -> viewModel.checkForUpdate(manual = true)
-            }
-            is UpdateStatus.ReadyToInstall -> beginInstall(status)
-            UpdateStatus.Unknown, UpdateStatus.UpToDate -> viewModel.checkForUpdate(manual = true)
-            else -> Unit   // checking, downloading or installing: already on its way
-        }
-    }
-
-    /** Hands a checked update to the installer, once the player has allowed AimBuddy to install apps. */
-    private fun beginInstall(ready: UpdateStatus.ReadyToInstall) {
-        if (packageManager.canRequestPackageInstalls()) {
-            viewModel.installUpdate(ready)
-            return
-        }
-        viewModel.post(UiMessage(R.string.update_allow_installs))
-        installPermissionLauncher.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-    }
-
-    private fun openUrl(url: String) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (e: ActivityNotFoundException) {
-            viewModel.post(UiMessage(R.string.no_browser))
-        }
-    }
-
     private companion object {
         const val TAG = "MainActivity"
         const val REQUEST_SHIZUKU_PERMISSION = 2001
@@ -643,7 +565,6 @@ class MainActivity : AppCompatActivity() {
 
         /** How long the superuser prompt may take when the start flow asks for root up front. */
         private const val ROOT_PROBE_SECONDS = 20L
-        const val PREF_NOTICE_SHOWN = "oss_notice_shown"
         const val PREF_MODEL_GUIDE_SHOWN = "model_guide_shown"
 
         /** The value of the "touch access" setting that means root (see the settings in native code). */

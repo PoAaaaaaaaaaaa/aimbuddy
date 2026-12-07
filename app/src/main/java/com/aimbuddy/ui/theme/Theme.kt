@@ -62,12 +62,12 @@ data class Palette(
 
 private fun paletteFor(accent: Accent, dark: Boolean): Palette = if (dark) {
     Palette(
-        background = Color(0xFF000000),
-        surface = Color(0xFF1C1C1E),
-        raised = Color(0xFF2C2C2E),
-        separator = Color(0xFF38383A),
+        background = Color(0xFF171717),
+        surface = Color(0xFF222121),
+        raised = Color(0xFF302D2C),
+        separator = Color(0xFF403A38),
         text = Color(0xFFFFFFFF),
-        textDim = Color(0xFF8E8E93),
+        textDim = Color(0xFFB5ABA6),
         accent = accent.dark,
         onAccent = contentOn(accent.dark),
         danger = Color(0xFFFF453A),
@@ -77,12 +77,12 @@ private fun paletteFor(accent: Accent, dark: Boolean): Palette = if (dark) {
     )
 } else {
     Palette(
-        background = Color(0xFFF2F2F7),
+        background = Color(0xFFF6F3F0),
         surface = Color(0xFFFFFFFF),
-        raised = Color(0xFFE9E9EF),
-        separator = Color(0xFFD1D1D6),
+        raised = Color(0xFFF0EAE5),
+        separator = Color(0xFFE1D8D2),
         text = Color(0xFF000000),
-        textDim = Color(0xFF6C6C70),
+        textDim = Color(0xFF796E68),
         accent = accent.light,
         onAccent = contentOn(accent.light),
         danger = Color(0xFFFF3B30),
@@ -106,7 +106,7 @@ object Space {
     val xxl: Dp = 55.dp
 }
 
-private val LocalPalette = staticCompositionLocalOf { paletteFor(Accent.BLUE, dark = true) }
+private val LocalPalette = staticCompositionLocalOf { paletteFor(Accent.RED, dark = true) }
 
 /** The palette of the current theme. */
 object AppTheme {

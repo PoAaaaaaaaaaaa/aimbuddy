@@ -53,23 +53,8 @@
     <string name="touch_fail_busy">另一个程序正在占用触摸屏。</string>
     <string name="touch_fail_unreachable">无法启动触控助手。</string>
     <string name="touch_allow_in_shizuku">请打开 Shizuku，并在其应用列表中允许 AimBuddy。</string>
-    <string name="open_source">免费开源</string>
 
     <!-- 更新 -->
-    <string name="update_available_title">有可用更新</string>
-    <string name="update_downloading">正在下载更新</string>
-    <string name="update_ready">可以安装</string>
-    <string name="update_installing">正在安装更新</string>
-    <string name="update_action_update">更新</string>
-    <string name="update_action_install">安装</string>
-    <string name="update_action_retry">重试</string>
-    <string name="update_failed_unreachable">无法连接 GitHub。</string>
-    <string name="update_failed_not_verified">无法验证下载的文件。</string>
-    <string name="update_failed_not_installed">无法安装更新。</string>
-    <string name="update_failed_different_signer">更新使用了另一个签名密钥。</string>
-    <string name="update_failed_different_signer_hint">Android 无法将其覆盖安装到当前版本。请先卸载 AimBuddy，再从 GitHub 安装更新。</string>
-    <string name="update_action_releases">发布页</string>
-    <string name="update_allow_installs">请允许 AimBuddy 安装应用，然后返回。</string>
 
     <!-- 启动流程 -->
     <string name="overlay_title">允许显示在其他应用上层</string>
@@ -222,15 +207,7 @@
     <string name="color_indigo">靛蓝</string>
     <string name="color_graphite">石墨</string>
     <string name="about_version">版本</string>
-    <string name="about_source">GitHub 上的源代码</string>
-    <string name="about_license">许可证</string>
     <string name="about_notices">开源声明</string>
-    <string name="about_updates">更新</string>
-    <string name="about_updates_check">立即检查</string>
-    <string name="about_updates_checking">正在检查</string>
-    <string name="about_updates_up_to_date">已是最新</string>
-    <string name="about_updates_available">%1$s 可用</string>
-    <string name="s_auto_update">自动检查更新</string>
     <string name="back">返回</string>
 
     <!-- 通知 -->
@@ -242,9 +219,5 @@
     <string name="overlay_button_description">AimBuddy 菜单。长按可停止。</string>
 
     <!-- 首次运行 -->
-    <string name="notice_title">免费开源</string>
-    <string name="notice_message">AimBuddy 不收费。如果你花钱买了它，说明你被骗了。</string>
-    <string name="notice_open_github">打开 GitHub</string>
-    <string name="notice_dismiss">知道了</string>
     <string name="no_browser">找不到浏览器。</string>
 </resources>

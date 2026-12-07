@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_eyebrow">专注你的每一局</string>
+    <string name="home_hero_label">准备好，就出发</string>
+    <string name="home_title_ready">把专注，\n留给下一局。</string>
+    <string name="home_title_running">已经就位，\n尽管专注。</string>
+    <string name="home_title_starting">正在为你准备。</string>
+    <string name="home_title_stopping">正在结束本次运行。</string>
+    <string name="home_title_failed">准备还差一步。</string>
+    <string name="home_start">开启本次辅助</string>
+    <string name="home_stop">停止本次辅助</string>
+    <string name="home_cancel_start">取消启动</string>
+    <string name="home_start_note">授权屏幕捕获后，切换到你的游戏。</string>
+    <string name="home_running_note">回到游戏，即可使用悬浮菜单。</string>
+    <string name="home_quick_actions">你的专属配置</string>
+    <string name="home_configured">已就绪</string>
+    <string name="home_needs_setup">待设置</string>
+    <string name="home_settings_hint">绘制、检测、辅助与界面外观</string>
+    <string name="home_session">本次运行详情</string>
+    <string name="home_expand">展开详情</string>
+    <string name="home_collapse">收起详情</string>
+    <string name="home_footer">模型与参数就位，下一局由你掌控。</string>
+    <string name="home_touch_blocked">触摸屏正被占用</string>
+    <string name="home_touch_connected">已连接</string>
+    <string name="home_component_info">组件信息</string>
+    <string name="home_shizuku_help_title">设置触控方式</string>
+    <string name="home_shizuku_help">1. 从你信任的应用来源安装并打开 Shizuku。\n\n2. 使用无线调试或 root 启动，在其应用列表中允许 AimBuddy。\n\n3. 返回本页测试触控方式。已 root 的设备也可直接选择 Root。没有这两种接入方式时，仍可检测目标，但无法移动准星。</string>
+</resources>

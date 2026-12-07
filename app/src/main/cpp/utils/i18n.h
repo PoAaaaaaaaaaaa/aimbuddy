@@ -280,7 +280,7 @@ inline const char* kTranslations[static_cast<int>(Key::Count)][static_cast<int>(
     /* ColourTolerance */      {"Colour tolerance", "颜色容差", "Допуск цвета"},
     /* ColourMinHeight */      {"Smallest target", "最小目标", "Наименьшая цель"},
 
-    /* InfoTitle */            {"AimBuddy (open source)", "AimBuddy(开源)", "AimBuddy (открытый код)"},
+    /* InfoTitle */            {"AimBuddy", "AimBuddy", "AimBuddy"},
     /* InfoVersion */          {"Version: " AIMBUDDY_VERSION, "版本：" AIMBUDDY_VERSION, "Версия: " AIMBUDDY_VERSION},
     /* InfoOverlayFps */       {"Overlay frames per second", "悬浮层帧率", "Кадров оверлея в секунду"},
     /* InfoDetectionsPerSecond */ {"Detections per second", "每秒检测次数", "Обнаружений в секунду"},

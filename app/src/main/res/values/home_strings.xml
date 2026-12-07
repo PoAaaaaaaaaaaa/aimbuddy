@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_eyebrow">YOUR PLAY, YOUR WAY</string>
+    <string name="home_hero_label">READY WHEN YOU ARE</string>
+    <string name="home_title_ready">A little gift.\nA sharper focus.</string>
+    <string name="home_title_running">In the game.\nIn control.</string>
+    <string name="home_title_starting">Getting everything ready.</string>
+    <string name="home_title_stopping">Wrapping things up.</string>
+    <string name="home_title_failed">Let’s get you ready.</string>
+    <string name="home_start">Start session</string>
+    <string name="home_stop">Stop session</string>
+    <string name="home_cancel_start">Cancel startup</string>
+    <string name="home_start_note">Allow capture, then switch to your game.</string>
+    <string name="home_running_note">The floating menu stays available in your game.</string>
+    <string name="home_quick_actions">Make it yours</string>
+    <string name="home_configured">Ready</string>
+    <string name="home_needs_setup">Set up</string>
+    <string name="home_settings_hint">Drawing, detection, assist and appearance</string>
+    <string name="home_session">Session details</string>
+    <string name="home_expand">Show details</string>
+    <string name="home_collapse">Hide details</string>
+    <string name="home_footer">Your model. Your settings. Ready for the next session.</string>
+    <string name="home_touch_blocked">Touchscreen is busy</string>
+    <string name="home_touch_connected">Connected</string>
+    <string name="home_component_info">Component information</string>
+    <string name="home_shizuku_help_title">Set up touch access</string>
+    <string name="home_shizuku_help">1. Install and open Shizuku from your trusted app source.\n\n2. Start it using wireless debugging or root, then allow AimBuddy in its app list.\n\n3. Return here and test touch access. A rooted device can select Root directly. Without either route, detection still works but aim movement is unavailable.</string>
+</resources>
