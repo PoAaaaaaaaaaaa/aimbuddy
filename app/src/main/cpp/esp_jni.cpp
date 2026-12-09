@@ -284,6 +284,15 @@ const std::string& aimbuddy::settingsPath() { return g_settingsPath; }
 
 extern "C" {
 
+/**
+ * Tells Kotlin the floating window should be shown or hidden.
+ *
+ * Declared here because the aim loop's sink is installed from Java_com_aimbuddy_NativeBridge_start, which sits
+ * above the definition: without this the lambda closes over a name the compiler has not met yet. The definition
+ * is below, in the same extern "C" block, so the two are the same function.
+ */
+void NotifyOverlayVisibilityChanged(bool shown);
+
 /// The part of the screen the detector is looking at, as a rectangle in display pixels.
 bool GetDetectionZoneScreenRect(float* left, float* top, float* right, float* bottom) {
     const aimbuddy::CaptureGeometry geometry = g_pipeline.capture().geometry();
