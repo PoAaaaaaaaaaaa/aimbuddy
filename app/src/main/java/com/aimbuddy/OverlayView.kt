@@ -28,8 +28,13 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * The window that holds it lets touches through, except while the menu is open. Touches that arrive
  * then are handed to ImGui on the render thread, the only thread ImGui may be used from.
  */
-class OverlayView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
+class OverlayView(
+    context: Context,
+    private val onFirstFrame: (OverlayView) -> Unit,
+) : TextureView(context), TextureView.SurfaceTextureListener {
 
+    var hasFrame: Boolean = false
+        private set
     private var renderer: RenderThread? = null
     private val location = IntArray(2)   // where the view sits on the screen, read again on every layout
 
@@ -39,6 +44,7 @@ class OverlayView(context: Context) : TextureView(context), TextureView.SurfaceT
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        hasFrame = false
         Log.i(TAG, "Surface available: ${width}x$height")
         renderer = RenderThread(surface, width, height, context.assets, context.resources.displayMetrics.density)
             .also { it.start() }
@@ -57,10 +63,16 @@ class OverlayView(context: Context) : TextureView(context), TextureView.SurfaceT
         Log.i(TAG, "Surface destroyed")
         renderer?.quit()
         renderer = null
+        hasFrame = false
         return true
     }
 
-    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+        if (!hasFrame && renderer != null && surfaceTexture === surface) {
+            hasFrame = true
+            onFirstFrame(this)
+        }
+    }
 
     /**
      * The overlay window can start a few pixels in from the display corner (a display cutout) or
@@ -124,6 +136,14 @@ private class RenderThread(
     }
 
     override fun run() {
+        // A quick hide/show can create the next TextureView before the old thread has detached.
+        // ImGui and its native GL backend belong to one render session at a time.
+        synchronized(renderLock) {
+            if (!quitting) render()
+        }
+    }
+
+    private fun render() {
         var egl: EglSession? = null
         try {
             egl = EglSession(texture)
@@ -149,6 +169,7 @@ private class RenderThread(
 
     private companion object {
         const val TAG = "OverlayRender"
+        val renderLock = Any()
     }
 }
 

@@ -4,53 +4,15 @@ All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Fixed — the volume keys went dead for the rest of a run after the setting was touched
+### Fixed — volume up opens the floating menu directly
 
-The keys that show and hide the floating window are read by the touch helper, so the app has to tell it what the player
-wants. It did that once per connection and never again. Turning the switch off and on again mid-run therefore reached
-nothing: the helper had been told, on that connection, what to listen for, and no later request ever contradicted it, so
-the volume keys stayed dead until the assist was restarted. Changing the press/release choice had the same shape of
-fault — the new choice only took effect on the next run.
+Volume down hides the floating windows without stopping the run. Volume up restores the windows if needed and opens
+the menu without another tap. A separate press of volume up can also reopen a menu dismissed on screen; it is no longer
+filtered by a cached visibility value. Configuration and reconnection do not open or close any windows.
 
-The wish is now compared with what the helper was last told, on the connection it was told on (`KeysConfigSync` in
-`core/keys_config_sync.h`), and re-sent whenever the two differ, as well as once on every new connection. A request the
-socket refuses is not recorded as sent, so the next step of the loop, 8 ms later, tries again — previously the record was
-written before the send, which lost the request for the whole connection.
-
-Two related faults in the same path are fixed with it:
-
-- The helper dropped a key press that asked for the state it already had, and sent nothing. The report is not
-  acknowledged and `send()` drops a packet the socket will not take, so a lost `kOverlay` packet left the two sides
-  disagreeing for good. The helper now sends the current state on every press that asks for something; the repeat is
-  what puts the two sides right again, which is what the protocol comment already promised.
-- What the app knew about the window outlived the connection it was told on. A helper that was restarted starts with the
-  window shown and has said nothing, but `hasOverlayWord()` still answered true from the old connection, so the first
-  press after a reconnect was swallowed as "no change". `TouchLink` now forgets the answer when the connection closes,
-  and `AimLoop::start()` forgets what the last run's helper knew.
-
-Seven tests in `keys_config_sync_test.cpp` pin the behaviour down. The native suite was run against production C++ on
-the device: all 7 new tests pass, and the complete suite is 450 tests with 12 failures — the same twelve that fail
-without these changes (a missing legacy int8 fixture, one camera-calibration confidence assertion, nine `screenrecord`
-tests that need a phone's script environment, and a touch-ID expectation that differs on-device).
-
-### Added — the volume keys show and hide the floating window
-
-The overlay is the one part of the app a player wants out of the way for a moment without ending the run: the boxes are
-a distraction while looting, and the icon sits over the map. Volume up now brings the window back and volume down puts
-it away. Hiding it stops nothing — capture, detection and the aim keep working, so the next press brings the boxes
-straight back instead of starting everything again.
-
-The keys are read by the touch helper, which already has their devices open, so this works while the game is in front
-and needs no window of the app to be focused. Both sides keep the window's state: the helper decides from the keys and
-reports what it decided, so a message lost on the way is corrected by the next one rather than leaving the two
-disagreeing about whether the overlay is up.
-
-The way out is untouched: holding both volume keys still gives the touchscreen back, whatever the setting says. A key
-pressed while the other one is already down is treated as part of that escape and does not move the window.
-
-`overlayVolumeSwitch` turns the whole thing off, for a player who wants the volume keys to stay the game's; and
-`overlayVolumeEdge` chooses whether the keys act on the press (the default, so the window appears when the key goes
-down) or on the release, which is there for a phone whose keys chatter.
+The volume-key switch and press/release choice are live settings. `KeysConfigSync` sends them whenever they change
+and on every new helper connection. A request the socket refuses is retried on the next step instead of being lost.
+Holding both volume keys still gives back the touchscreen, independent of the shortcut setting.
 
 ### Fixed — the PID's brake no longer cancels the lead the feed-forward gives a running target
 

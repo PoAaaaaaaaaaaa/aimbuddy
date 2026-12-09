@@ -197,7 +197,7 @@
     <string name="streamer_menu_unavailable">This phone does not let the menu be hidden from recordings, so in streamer mode it stays closed. Turn streamer mode off to open it.</string>
     <string name="s_streamer_footer">Nothing is drawn over the game, and the button turns invisible but stays where it is: tap there to open the menu, hold to stop. The notification has a Menu button too. Aim assist keeps working. While the menu is open, a recording shows a black panel where it is and the game everywhere else. The touch area and the detection colour cannot be set in streamer mode.</string>
     <string name="s_volume_switch">Volume keys for the overlay</string>
-    <string name="s_volume_switch_hint">Volume up shows the floating window, volume down hides it. The assist keeps running.</string>
+    <string name="s_volume_switch_hint">Volume up opens the floating menu. Volume down hides the overlay. The assist keeps running.</string>
     <string name="s_volume_edge">When the key acts</string>
     <string name="s_volume_on_press">On press</string>
     <string name="s_volume_on_release">On release</string>

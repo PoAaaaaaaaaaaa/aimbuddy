@@ -167,11 +167,6 @@ void TouchLink::closeLocked() {
     connected_.store(false, std::memory_order_release);
     ready_.store(false, std::memory_order_release);
     state_.store(static_cast<uint8_t>(State::kStopped), std::memory_order_release);
-    // What the helper said about the floating window belongs to the connection it said it on. A helper that has just
-    // been restarted starts with the window shown and has said nothing yet; keeping the old answer would leave the app
-    // believing it already knew the new helper's state, and the first press would be swallowed as "no change".
-    overlayKnown_.store(false, std::memory_order_release);
-    overlayShown_.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lock(playerMutex_);
     player_ = PlayerReport();   // what a helper that is gone said about the player's fingers is no longer news
 }
@@ -232,26 +227,34 @@ bool TouchLink::keys(bool listen, int edge) {
     return sendLocked(makeKeysRequest(listen, edge));
 }
 
-void TouchLink::pollReports() {
+std::optional<bool> TouchLink::pollReports() {
+    std::optional<bool> overlayCommand;
     std::lock_guard<std::mutex> lock(mutex_);
     while (fd_ >= 0) {
         const ssize_t n = ::recv(fd_, received_ + receivedBytes_,
                                  static_cast<size_t>(kPacketSize - receivedBytes_), MSG_DONTWAIT);
         if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
             closeLocked();   // the helper closed the connection
-            return;
+            break;
         }
         if (n < 0) {
-            return;   // nothing more for now
+            break;   // nothing more for now
         }
         receivedBytes_ += static_cast<int>(n);
         if (receivedBytes_ == kPacketSize) {
             ReportPacket report;
             std::memcpy(&report, received_, sizeof(report));
             receivedBytes_ = 0;
-            handleReport(report);
+            if (report.type == static_cast<uint8_t>(Report::kOverlay)) {
+                if (report.a == 0 || report.a == 1) {
+                    overlayCommand = report.a == 1;
+                }
+            } else {
+                handleReport(report);
+            }
         }
     }
+    return overlayCommand;
 }
 
 void TouchLink::handleReport(const ReportPacket& report) {
@@ -266,9 +269,6 @@ void TouchLink::handleReport(const ReportPacket& report) {
         player_.activity.leftPxS = static_cast<float>(std::max(report.b, 0));
         player_.activity.rightPxS = static_cast<float>(std::max(report.c, 0));
         player_.atNs = steadyNowNs();
-    } else if (report.type == static_cast<uint8_t>(Report::kOverlay)) {
-        overlayShown_.store(report.a != 0, std::memory_order_release);
-        overlayKnown_.store(true, std::memory_order_release);
     }
 }
 

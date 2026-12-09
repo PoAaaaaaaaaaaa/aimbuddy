@@ -10,13 +10,13 @@ namespace aimbuddy::touch::protocol {
  * The messages between the app and the touch helper, a small program that runs with the
  * privileges needed to read the touchscreen and create virtual input devices.
  *
- * Every message is one fixed 16 byte packet, so a reader never has to deal with a message split
- * across reads. The three numbers a, b and c mean something different for each type.
+ * Every message is one fixed 16 byte packet. Readers assemble packets across stream reads.
+ * The three numbers a, b and c mean something different for each type.
  */
 
 /// First number of a hello: tells the helper the other side speaks this protocol ("ABT1").
 constexpr int32_t kHelloMagic = 0x31544241;
-constexpr int32_t kVersion = 1;
+constexpr int32_t kVersion = 2;  ///< kOverlay is a key command, not a visibility snapshot.
 
 /// Size of every packet in bytes.
 constexpr int kPacketSize = 16;
@@ -51,12 +51,7 @@ enum class Report : uint8_t {
     kStatus = 2,  ///< state and reason describe where things stand.
     kPlayer = 3,  ///< What the player's own fingers are doing, while the helper holds the screen. a: how many are down,
                   ///< b and c: the speed of the quickest on the left and on the right half of the display, in pixels a second.
-    /**
-     * The floating window should be shown or hidden, because the player made the volume-key gesture.
-     *
-     * a is the state the helper wants, 1 for shown and 0 for hidden. The helper keeps it, so a message lost on the way
-     * is corrected by the next one instead of leaving the two sides disagreeing about whether the overlay is up.
-     */
+    /// Volume-key command: a is 1 to pop open the menu, 0 to hide the overlay. Not sent on configuration.
     kOverlay = 4,
 };
 
@@ -159,11 +154,11 @@ inline ReportPacket makeReady(int slotCount, int rawMaxX, int rawMaxY) {
     return packet;
 }
 
-/// Says whether the floating window should be up (1) or down (0).
-inline ReportPacket makeOverlay(bool shown) {
+/// Requests that the floating menu open (1) or the overlay hide (0).
+inline ReportPacket makeOverlay(bool openMenu) {
     ReportPacket packet;
     packet.type = static_cast<uint8_t>(Report::kOverlay);
-    packet.a = shown ? 1 : 0;
+    packet.a = openMenu ? 1 : 0;
     return packet;
 }
 

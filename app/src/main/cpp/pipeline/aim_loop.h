@@ -31,8 +31,7 @@ struct AimLoopConfig {
     /// by the camera's own delay, so a slow capture does not put the crosshair behind the target.
     float frameAgeS = 0.0f;
     /// Whether the touch helper should read the volume keys for the floating window, and whether on the press or the
-    /// release. Volume up shows the window and volume down hides it; the helper keeps the window's state and reports it
-    /// back, so the two never disagree.
+    /// release. Volume up opens the menu; volume down hides the overlay.
     bool overlayVolumeSwitch = true;
     int overlayVolumeEdge = 0;
 };
@@ -66,14 +65,14 @@ public:
     using LockSink = std::function<void(int trackId)>;
 
     /**
-     * Told when the player asks for the floating window to be shown or hidden with the volume keys. True is shown.
+     * Handles a volume-key command: true opens the floating menu, false hides the overlay.
      *
      * It is a callback rather than a direct call for the same reason the lock is: this loop knows about the touch
      * helper, not about the windows on the screen.
      */
-    using OverlaySink = std::function<void(bool shown)>;
+    using OverlaySink = std::function<void(bool openMenu)>;
 
-    /// Sets where overlay changes are reported. Call before start(); it is read from the loop's thread.
+    /// Sets where overlay commands are sent. Call before start(); it is read from the loop's thread.
     void setOverlaySink(OverlaySink sink) { overlaySink_ = std::move(sink); }
 
     /// Sets where lock changes are reported. Call before start(); it is read from the loop's thread.
@@ -86,9 +85,6 @@ public:
         touch::protocol::Reason helperReason = touch::protocol::Reason::kNone;
         bool fingerDown = false;
         int lockedTrack = -1;
-        /// What the helper says about the floating window, and whether it has said anything yet.
-        bool overlayShown = true;
-        bool overlayKnown = false;
     };
 
     AimLoop(Tracker* tracker, const ModelProfile* profile, touch::TouchLink* link, CameraMotion* motion);
@@ -147,7 +143,6 @@ private:
     void sendOutput(const AimOutput& output);
     void keepHeartbeat(int64_t nowNs, int64_t maxSilenceNs);
     void syncKeysConfig();
-    void reportOverlay();
     PlayerInput readPlayer(int64_t nowNs);
     Display currentDisplay() const;
 #ifdef AIMBUDDY_DEBUG_HOOKS
@@ -162,7 +157,6 @@ private:
     LearnedSink learnedSink_;
     LockSink lockSink_;
     OverlaySink overlaySink_;
-    bool reportedOverlay_ = true;      ///< The last state handed to [overlaySink_], so it is told once per change.
     touch::KeysConfigSync keysConfig_;  ///< What the helper knows about the volume keys, and on which connection.
     int reportedLock_ = -1;   ///< The last id handed to [lockSink_], so it is told once per change.
 

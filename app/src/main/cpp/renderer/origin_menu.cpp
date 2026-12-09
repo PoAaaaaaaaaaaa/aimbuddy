@@ -115,7 +115,7 @@ Result Home(State& state, Settings& s, const Runtime& r) {
     menu::Footnote(L(l,"点窗口外收起；长按悬浮球停止。防录屏模式保留不可见的悬浮球入口。","Tap outside to close; hold the floating button to stop. Streamer mode keeps an invisible button."));
     menu::EndCard();
     menu::BeginCard();CardTitle(L(l,"音量键控制悬浮窗","Volume keys for the overlay","Клавиши громкости"));
-    out.changed |= Toggle(L(l,"音量加显示，音量减隐藏","Volume up shows, volume down hides"),&s.overlayVolumeSwitch);
+    out.changed |= Toggle(L(l,"音量加弹出面板，音量减关闭悬浮窗","Volume up opens menu, volume down hides overlay"),&s.overlayVolumeSwitch);
     ImGui::BeginDisabled(!s.overlayVolumeSwitch);
     const char* edges[]={L(l,"按下时","On press"),L(l,"松开时","On release")};
     out.changed |= menu::Choice(L(l,"响应时机","When"),&s.overlayVolumeEdge,edges,2);

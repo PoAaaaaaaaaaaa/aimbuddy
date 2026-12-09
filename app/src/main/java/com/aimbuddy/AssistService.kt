@@ -38,7 +38,7 @@ import java.util.concurrent.Executors
  * assist keeps running over the game, and reopening the app shows its state again (AssistState).
  */
 class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge.StopListener, NativeBridge.OverlayActionListener,
-    NativeBridge.OverlayVisibilityListener {
+    NativeBridge.OverlayCommandListener {
 
     private var activeModelTitle = ""
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -167,7 +167,7 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
         NativeBridge.setStreamerModeListener(this)
         NativeBridge.setStopListener(this)
         NativeBridge.setOverlayActionListener(this)
-        NativeBridge.setOverlayVisibilityListener(this)
+        NativeBridge.setOverlayCommandListener(this)
 
         // Loading the model takes a moment, so it happens off the main thread.
         worker.execute {
@@ -597,7 +597,7 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
         NativeBridge.setStreamerModeListener(null)
         NativeBridge.setStopListener(null)
         NativeBridge.setOverlayActionListener(null)
-        NativeBridge.setOverlayVisibilityListener(null)
+        NativeBridge.setOverlayCommandListener(null)
 
         AssistState.setTouch(AssistState.Touch.Off)
         AssistState.set(AssistState.Phase.IDLE, failure, detail)
@@ -644,17 +644,12 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
         mainHandler.post { shutdown() }
     }
 
-    /**
-     * The volume keys asked for the floating window. Hiding it leaves the run alone: capture, detection and the aim
-     * keep working, so the next press brings the boxes straight back instead of starting everything again.
-     */
-    override fun onOverlayVisibilityChanged(shown: Boolean) {
+    /** The hardware keys change the overlay, not the lifetime of the service. */
+    override fun onOverlayCommand(openMenu: Boolean) {
         mainHandler.post {
-            if (!running) {
-                return@post
-            }
-            Log.i(TAG, "The floating window is ${if (shown) "shown" else "hidden"} by the volume key")
-            overlay?.setVisible(shown)
+            if (!running) return@post
+            val controller = overlay ?: return@post
+            guarded("volume-key overlay command") { controller.applyVolumeCommand(openMenu) }
         }
     }
 

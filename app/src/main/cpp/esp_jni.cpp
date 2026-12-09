@@ -68,6 +68,7 @@ constexpr int kRootCaptureSlots = 3;
 aimbuddy::CaptureGeometry g_configuredGeometry;
 
 JavaVM* g_jvm = nullptr;
+jclass g_bridgeClass = nullptr;  ///< Resolved with the app class loader, before the native threads start.
 std::string g_settingsPath;
 std::once_flag g_settingsOnce;
 std::atomic<bool> g_settingsReady{false};   ///< The path is known and the file has been read; set once, after both.
@@ -284,14 +285,7 @@ const std::string& aimbuddy::settingsPath() { return g_settingsPath; }
 
 extern "C" {
 
-/**
- * Tells Kotlin the floating window should be shown or hidden.
- *
- * Declared here because the aim loop's sink is installed from Java_com_aimbuddy_NativeBridge_start, which sits
- * above the definition: without this the lambda closes over a name the compiler has not met yet. The definition
- * is below, in the same extern "C" block, so the two are the same function.
- */
-void NotifyOverlayVisibilityChanged(bool shown);
+static void callBridge(const char* method, const char* signature, bool hasArgument, bool argument);
 
 /// The part of the screen the detector is looking at, as a rectangle in display pixels.
 bool GetDetectionZoneScreenRect(float* left, float* top, float* right, float* bottom) {
@@ -310,6 +304,19 @@ bool GetDetectionZoneScreenRect(float* left, float* top, float* right, float* bo
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
     LOGI("Native library loaded");
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
+    jclass bridge = env->FindClass("com/aimbuddy/NativeBridge");
+    if (!bridge) {
+        return JNI_ERR;
+    }
+    g_bridgeClass = static_cast<jclass>(env->NewGlobalRef(bridge));
+    env->DeleteLocalRef(bridge);
+    if (!g_bridgeClass) {
+        return JNI_ERR;
+    }
     g_jvm = vm;
     // What the camera did on screen is known to the tracker and written by the pipeline.
     g_pipeline.tracker().setEgoMotion(&g_cameraMotion);
@@ -318,8 +325,13 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
     return JNI_VERSION_1_6;
 }
 
-JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* /* vm */, void* /* reserved */) {
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void* /* reserved */) {
     LOGI("Native library unloading");
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) {
+        env->DeleteGlobalRef(g_bridgeClass);
+    }
+    g_bridgeClass = nullptr;
     ncnn::destroy_gpu_instance();
 }
 
@@ -485,8 +497,7 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     // The pipeline's picture tracker needs to know what is being followed. This is the one place the two are wired
     // together, which is why the aim loop reports the lock through a callback instead of reaching for the pipeline.
     g_aimLoop.setLockSink([](int trackId) { g_pipeline.setLockedTrackId(trackId); });
-    // The floating window is Kotlin's, so a change of its state from the volume keys is passed up through a callback.
-    g_aimLoop.setOverlaySink([](bool shown) { NotifyOverlayVisibilityChanged(shown); });
+    g_aimLoop.setOverlaySink([](bool openMenu) { callBridge("onOverlayCommand", "(Z)V", true, openMenu); });
     g_aimLoop.start();
     return JNI_TRUE;
 }
@@ -778,18 +789,17 @@ static void callBridge(const char* method, const char* signature, bool hasArgume
         }
         attached = true;
     }
-    jclass bridge = env->FindClass("com/aimbuddy/NativeBridge");
-    if (bridge) {
-        jmethodID id = env->GetStaticMethodID(bridge, method, signature);
-        if (id) {
-            if (hasArgument) {
-                env->CallStaticVoidMethod(bridge, id, static_cast<jboolean>(argument));
-            } else {
-                env->CallStaticVoidMethod(bridge, id);
-            }
+    jmethodID id = env->GetStaticMethodID(g_bridgeClass, method, signature);
+    if (id) {
+        if (hasArgument) {
+            env->CallStaticVoidMethod(g_bridgeClass, id, static_cast<jboolean>(argument));
+        } else {
+            env->CallStaticVoidMethod(g_bridgeClass, id);
         }
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        env->DeleteLocalRef(bridge);
+    }
+    if (env->ExceptionCheck()) {
+        LOGE("NativeBridge.%s failed", method);
+        env->ExceptionClear();
     }
     if (attached) g_jvm->DetachCurrentThread();
 }
@@ -802,14 +812,6 @@ void NotifyStreamerModeChanged(bool enabled) { callBridge("onStreamerModeChanged
 
 /** Tells Kotlin the player pressed "Stop" in the overlay menu. Called from the overlay's render thread. */
 void NotifyStopRequested() { callBridge("onStopRequested", "()V", false, false); }
-
-/**
- * Tells Kotlin the player asked, with the volume keys, for the floating window to be shown or hidden. Called from the
- * aim loop's thread, which is why it goes through the same attach-on-demand path as the other callbacks.
- */
-void NotifyOverlayVisibilityChanged(bool shown) {
-    callBridge("onOverlayVisibilityChanged", "(Z)V", true, shown);
-}
 
 // Pages are validated again in Kotlin; an unknown action cannot open an arbitrary intent.
 void NotifyOverlayAction(int action) {

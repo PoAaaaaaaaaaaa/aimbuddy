@@ -20,6 +20,7 @@ ${CXX:-c++} -std=c++17 -O2 -g -Wall -Wextra -Werror -pthread ${CXXFLAGS:-} \
   -I"$here" -I"$here/android_shim" -I"$core/.." -I"$here/../../main/cpp" \
   "$here/main.cpp" "$here"/*_test.cpp "$core"/*.cpp "$settings"/*.cpp \
   "$capture/screen_source.cpp" "$capture/root_capture_client.cpp" \
+  "$here/../../main/cpp/touch/touch_link.cpp" \
   "$capture/roi_capture.cpp" "$here/../../main/cpp/pipeline/detection_pipeline.cpp" \
   "$here/../../main/cpp/detector/detector.cpp" "$here/host_stubs.cpp" \
   -o "$out/core_tests"

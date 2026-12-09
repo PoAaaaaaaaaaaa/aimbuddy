@@ -41,13 +41,11 @@ object NativeBridge {
     }
 
     /**
-     * Called when the player shows or hides the floating window with the volume keys.
-     *
-     * The gesture is read by the touch helper, so it works while the game is in front; the windows themselves belong to
-     * Kotlin, which is why this comes back through a callback.
+     * Receives a volume-key command from the helper. True opens the floating menu; false hides the overlay.
+     * This is a request, not a change notification: another press can reopen a menu dismissed on screen.
      */
-    interface OverlayVisibilityListener {
-        fun onOverlayVisibilityChanged(shown: Boolean)
+    interface OverlayCommandListener {
+        fun onOverlayCommand(openMenu: Boolean)
     }
 
     @Volatile
@@ -57,10 +55,10 @@ object NativeBridge {
     private var stopListener: StopListener? = null
 
     @Volatile
-    private var overlayVisibilityListener: OverlayVisibilityListener? = null
+    private var overlayCommandListener: OverlayCommandListener? = null
 
-    fun setOverlayVisibilityListener(listener: OverlayVisibilityListener?) {
-        overlayVisibilityListener = listener
+    fun setOverlayCommandListener(listener: OverlayCommandListener?) {
+        overlayCommandListener = listener
     }
 
     fun setStreamerModeListener(listener: StreamerModeListener?) {
@@ -85,8 +83,8 @@ object NativeBridge {
 
     /** Called from native code on the aim loop's thread when the volume keys ask for the floating window. */
     @JvmStatic
-    fun onOverlayVisibilityChanged(shown: Boolean) {
-        overlayVisibilityListener?.onOverlayVisibilityChanged(shown)
+    fun onOverlayCommand(openMenu: Boolean) {
+        overlayCommandListener?.onOverlayCommand(openMenu)
     }
 
     /** Loads the player's settings from `settingsPath` (a file in the app's private storage). */

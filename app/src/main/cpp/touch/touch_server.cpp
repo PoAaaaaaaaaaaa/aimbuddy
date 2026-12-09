@@ -502,8 +502,6 @@ bool TouchServer::handleRequest(const RequestPacket& packet) {
             gesture_.configure(packet.a != 0, packet.b);
             SAY_VERBOSE("volume keys for the floating window %s, acting on the %s",
                         gesture_.listening() ? "on" : "off", gesture_.edge() == KeyGesture::kOnPress ? "press" : "release");
-            // The helper's idea of the overlay's state is what the app must adopt, so tell it now.
-            sendOverlay(overlayShown_);
             break;
         case Request::kEngage:
             engage();
@@ -560,33 +558,19 @@ void TouchServer::send(const ReportPacket& packet) {
     if (clientFd_ < 0) {
         return;
     }
-    // A report the app is too slow to take is simply skipped: the next one says the same.
+    // Never block the helper on a client that is not reading.
     ::send(clientFd_, &packet, sizeof(packet), MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 
 void TouchServer::sendStatus(State state, Reason reason) { send(makeStatus(state, reason)); }
 
-void TouchServer::sendOverlay(bool shown) { send(makeOverlay(shown)); }
-
-/// One edge of a volume key. What the edges mean is the gesture's business (see KeyGesture); this only routes them,
-/// because the keys are read here, and tells the app when the answer changed.
+/// Forward every valid command. The player may have closed the menu on screen since the last volume-up press.
 void TouchServer::handleVolumeKey(uint16_t code, bool down) {
-    if (!gesture_.listening()) {
-        return;
-    }
     const KeyGesture::Ask ask = gesture_.key(code == kKeyVolumeUp, down);
-    if (ask == KeyGesture::kNone) {
-        return;
-    }
-    const bool shown = ask == KeyGesture::kShow;
-    const bool changed = shown != overlayShown_;
-    overlayShown_ = shown;
-    // Sent even when the answer is the one the helper already had. The report is not acknowledged, and a socket that is
-    // momentarily full drops it (see send), so a message can be lost; a repeat is what makes the next press put the two
-    // sides right again, which is what the protocol promises (see protocol::Report::kOverlay). It costs one packet.
-    sendOverlay(shown);
-    if (changed) {
-        say("volume %s: the floating window is %s", shown ? "up" : "down", shown ? "shown" : "hidden");
+    if (ask != KeyGesture::kNone) {
+        const bool openMenu = ask == KeyGesture::kShow;
+        send(makeOverlay(openMenu));
+        SAY_VERBOSE("volume %s requested %s", openMenu ? "up" : "down", openMenu ? "open menu" : "hide overlay");
     }
 }
 

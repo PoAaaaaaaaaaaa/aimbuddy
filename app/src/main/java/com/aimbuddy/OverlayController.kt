@@ -54,6 +54,9 @@ class OverlayController(
     private var streamerMode = false
     private var touchable = false
 
+    // After restoring the overlay, wait for its first frame before opening the menu.
+    private var menuRequested = false
+
     // In streamer mode the menu waits for the secure window that covers it; a second tap on the button while it waits cancels it.
     private var opening = false
     private var openTicket = 0
@@ -93,21 +96,12 @@ class OverlayController(
 
     val isShown: Boolean get() = surface != null
 
-    /**
-     * Shows or hides the windows without ending the run.
-     *
-     * This is what the volume-key gesture does: the boxes and the icon are a distraction while looting or reading the
-     * map, and a player wants them out of the way for a moment without stopping the assist and starting it again. The
-     * capture, the detection and the aim keep running while the windows are away, so showing them again is instant and
-     * the aim never pauses. Nothing here touches the settings: the choice lasts for this run, not for the next one.
-     */
-    fun setVisible(shown: Boolean) {
-        if (shown == isShown) {
-            return
-        }
-        if (shown) {
+    /** Volume up opens the menu, even if only the bubble is visible. Volume down hides both windows. */
+    fun applyVolumeCommand(openMenu: Boolean) {
+        if (openMenu) {
             show(streamerMode)
-        } else {
+            requestMenuOpen()
+        } else if (isShown) {
             hide()
         }
     }
@@ -122,7 +116,11 @@ class OverlayController(
         lastFrameCount = -1L
         lastFrameChangeMs = SystemClock.uptimeMillis()
 
-        val view = OverlayView(context)
+        val view = OverlayView(context) { readyView ->
+            if (readyView === surface && menuRequested) {
+                requestMenuOpen()
+            }
+        }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -151,6 +149,7 @@ class OverlayController(
 
     /** Removes both windows. Safe to call at any time, any number of times. */
     fun hide() {
+        menuRequested = false
         handler.removeCallbacks(monitor)
         handler.removeCallbacks(removeShield)
         opening = false
@@ -189,9 +188,21 @@ class OverlayController(
         if (!isShown) {
             return
         }
-        if (OverlayNative.wantsTouches() || opening) {
+        if (menuRequested || opening || OverlayNative.wantsTouches()) {
             closeMenu()
         } else {
+            requestMenuOpen()
+        }
+    }
+
+    private fun requestMenuOpen() {
+        val view = surface ?: return
+        if (!view.hasFrame) {
+            menuRequested = true
+            return
+        }
+        menuRequested = false
+        if (!opening && !OverlayNative.wantsTouches()) {
             openMenu()
         }
     }
@@ -226,6 +237,7 @@ class OverlayController(
 
     /** ...and the menu stops being drawn before that window goes (see releaseTouches). */
     private fun closeMenu() {
+        menuRequested = false
         opening = false
         lastFrameChangeMs = SystemClock.uptimeMillis()
         OverlayNative.showMenu(false)
