@@ -79,6 +79,8 @@ void AimLoop::start() {
     if (running_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
+    // A new run talks to a helper that has been told nothing yet, whatever the last run's helper knew.
+    keysConfig_.forget();
     thread_ = std::thread([this] { run(); });
 }
 
@@ -199,18 +201,38 @@ void AimLoop::keepHeartbeat(int64_t nowNs, int64_t maxSilenceNs) {
     }
 }
 
-/// Tells a newly connected helper what to listen for, once per connection.
+/// Tells the helper what the volume keys should do, on every connection, and again whenever the player changes it.
+///
+/// This is not a once-per-connection job: the switch and the press/release choice are live settings, edited in the app
+/// and in the in-game menu, and the helper is the only one holding the key devices. Sending them once meant a player who
+/// turned the keys off and on again mid-run got nothing back until the next run, because the helper had been told, on
+/// that connection, that it should listen — or not — and nothing ever contradicted it.
 void AimLoop::syncKeysConfig() {
+    const touch::KeysConfigSync::Wish wish{config_.overlayVolumeSwitch, config_.overlayVolumeEdge};
     const uint32_t session = link_->session();
-    if (sentKeysConfig_ && keysConfigSession_ == session) {
+    const touch::KeysConfigSync::Send send = keysConfig_.decide(wish, session);
+    if (send == touch::KeysConfigSync::kNothing) {
         return;
     }
-    sentKeysConfig_ = true;
-    keysConfigSession_ = session;
-    link_->keys(config_.overlayVolumeSwitch, config_.overlayVolumeEdge);
-    if (config_.overlayVolumeSwitch) {
+    const touch::KeysConfigSync::Wish previous = keysConfig_.lastSent();
+    const bool hadSent = keysConfig_.hasSent();
+    // A request the socket would not take is not recorded as sent: the next step, 8 ms later, tries again. Recording it
+    // before the send was how a refused request used to be lost for the whole connection.
+    if (!link_->keys(wish.listening, wish.edge)) {
+        return;
+    }
+    keysConfig_.sent(wish, session);
+
+    if (!wish.listening) {
+        LOGI(hadSent && !previous.listening ? "The floating window's volume keys stay off"
+                                            : "The floating window's volume keys are now off");
+    } else if (!hadSent || !previous.listening) {
         LOGI("Volume up shows and volume down hides the floating window, on the %s",
-             config_.overlayVolumeEdge == 0 ? "press" : "release");
+             wish.edge == 0 ? "press" : "release");
+    } else if (previous.edge != wish.edge) {
+        LOGI("The floating window's volume keys now act on the %s", wish.edge == 0 ? "press" : "release");
+    } else {
+        LOGI("The floating window's volume keys are on, acting on the %s", wish.edge == 0 ? "press" : "release");
     }
 }
 

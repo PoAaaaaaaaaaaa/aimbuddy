@@ -56,8 +56,10 @@ public:
     /**
      * Asks the helper to read the volume keys for the floating window: whether to listen, and whether to act on the
      * press (0) or the release (1). Volume up shows the window and volume down hides it.
+     *
+     * False when the request could not be written, which is the caller's to retry: the wish was not heard otherwise.
      */
-    void keys(bool listen, int edge);
+    bool keys(bool listen, int edge);
 
     /** What the helper last said about the floating window: true while it should be shown. */
     bool overlayShown() const { return overlayShown_.load(std::memory_order_acquire); }

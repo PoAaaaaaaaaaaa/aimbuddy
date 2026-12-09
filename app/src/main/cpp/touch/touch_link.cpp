@@ -167,6 +167,11 @@ void TouchLink::closeLocked() {
     connected_.store(false, std::memory_order_release);
     ready_.store(false, std::memory_order_release);
     state_.store(static_cast<uint8_t>(State::kStopped), std::memory_order_release);
+    // What the helper said about the floating window belongs to the connection it said it on. A helper that has just
+    // been restarted starts with the window shown and has said nothing yet; keeping the old answer would leave the app
+    // believing it already knew the new helper's state, and the first press would be swallowed as "no change".
+    overlayKnown_.store(false, std::memory_order_release);
+    overlayShown_.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lock(playerMutex_);
     player_ = PlayerReport();   // what a helper that is gone said about the player's fingers is no longer news
 }
@@ -222,9 +227,9 @@ void TouchLink::ping() {
     sendLocked(makeRequest(Request::kPing));
 }
 
-void TouchLink::keys(bool listen, int edge) {
+bool TouchLink::keys(bool listen, int edge) {
     std::lock_guard<std::mutex> lock(mutex_);
-    sendLocked(makeKeysRequest(listen, edge));
+    return sendLocked(makeKeysRequest(listen, edge));
 }
 
 void TouchLink::pollReports() {

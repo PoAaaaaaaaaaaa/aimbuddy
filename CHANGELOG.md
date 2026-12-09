@@ -4,6 +4,35 @@ All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed — the volume keys went dead for the rest of a run after the setting was touched
+
+The keys that show and hide the floating window are read by the touch helper, so the app has to tell it what the player
+wants. It did that once per connection and never again. Turning the switch off and on again mid-run therefore reached
+nothing: the helper had been told, on that connection, what to listen for, and no later request ever contradicted it, so
+the volume keys stayed dead until the assist was restarted. Changing the press/release choice had the same shape of
+fault — the new choice only took effect on the next run.
+
+The wish is now compared with what the helper was last told, on the connection it was told on (`KeysConfigSync` in
+`core/keys_config_sync.h`), and re-sent whenever the two differ, as well as once on every new connection. A request the
+socket refuses is not recorded as sent, so the next step of the loop, 8 ms later, tries again — previously the record was
+written before the send, which lost the request for the whole connection.
+
+Two related faults in the same path are fixed with it:
+
+- The helper dropped a key press that asked for the state it already had, and sent nothing. The report is not
+  acknowledged and `send()` drops a packet the socket will not take, so a lost `kOverlay` packet left the two sides
+  disagreeing for good. The helper now sends the current state on every press that asks for something; the repeat is
+  what puts the two sides right again, which is what the protocol comment already promised.
+- What the app knew about the window outlived the connection it was told on. A helper that was restarted starts with the
+  window shown and has said nothing, but `hasOverlayWord()` still answered true from the old connection, so the first
+  press after a reconnect was swallowed as "no change". `TouchLink` now forgets the answer when the connection closes,
+  and `AimLoop::start()` forgets what the last run's helper knew.
+
+Seven tests in `keys_config_sync_test.cpp` pin the behaviour down. The native suite was run against production C++ on
+the device: all 7 new tests pass, and the complete suite is 450 tests with 12 failures — the same twelve that fail
+without these changes (a missing legacy int8 fixture, one camera-calibration confidence assertion, nine `screenrecord`
+tests that need a phone's script environment, and a touch-ID expectation that differs on-device).
+
 ### Added — the volume keys show and hide the floating window
 
 The overlay is the one part of the app a player wants out of the way for a moment without ending the run: the boxes are

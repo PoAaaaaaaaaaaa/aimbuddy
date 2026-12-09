@@ -579,12 +579,15 @@ void TouchServer::handleVolumeKey(uint16_t code, bool down) {
         return;
     }
     const bool shown = ask == KeyGesture::kShow;
-    if (shown == overlayShown_) {
-        return;   // already the way it was asked to be: nothing to send, nothing to say
-    }
+    const bool changed = shown != overlayShown_;
     overlayShown_ = shown;
+    // Sent even when the answer is the one the helper already had. The report is not acknowledged, and a socket that is
+    // momentarily full drops it (see send), so a message can be lost; a repeat is what makes the next press put the two
+    // sides right again, which is what the protocol promises (see protocol::Report::kOverlay). It costs one packet.
     sendOverlay(shown);
-    say("volume %s: the floating window is %s", shown ? "up" : "down", shown ? "shown" : "hidden");
+    if (changed) {
+        say("volume %s: the floating window is %s", shown ? "up" : "down", shown ? "shown" : "hidden");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

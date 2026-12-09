@@ -10,6 +10,7 @@
 
 #include "../core/aim_controller.h"
 #include "../core/camera_motion.h"
+#include "../core/keys_config_sync.h"
 #include "../core/look_watch.h"
 #include "../core/model_profile.h"
 #include "../core/tracker.h"
@@ -162,8 +163,7 @@ private:
     LockSink lockSink_;
     OverlaySink overlaySink_;
     bool reportedOverlay_ = true;      ///< The last state handed to [overlaySink_], so it is told once per change.
-    bool sentKeysConfig_ = false;      ///< Whether this helper has been told what to listen for...
-    uint32_t keysConfigSession_ = 0;   ///< ...and to which connection.
+    touch::KeysConfigSync keysConfig_;  ///< What the helper knows about the volume keys, and on which connection.
     int reportedLock_ = -1;   ///< The last id handed to [lockSink_], so it is told once per change.
 
     AimController controller_;

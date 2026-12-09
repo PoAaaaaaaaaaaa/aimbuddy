@@ -74,6 +74,16 @@ The Touch access screen (`ui/touch/TouchAccessScreen.kt`) is where the route is 
 
 `TouchMux` is the bookkeeping that merges the two sources. It does no input or output itself, so it is tested on a computer.
 
+### The volume keys
+
+The keys that show and hide the floating window are read by the helper, not by the app. The helper already has the key devices open — they are the ones the escape gesture uses — so the keys work while the game is in front and need no window of the app to be focused. Volume up shows the window, volume down hides it, and hiding it stops nothing: capture, detection and the aim keep running, so the next press brings the boxes straight back.
+
+Three settings questions travel to the helper as `Request::kKeys`: whether to listen at all (`overlayVolumeSwitch`), and whether to act on the press or the release (`overlayVolumeEdge`). They are live settings, edited both in the app and in the in-game menu, so `KeysConfigSync` (`core/keys_config_sync.h`) re-sends them whenever the wish changes and once on every connection, rather than once per connection only. A request the socket does not take is not recorded as sent, so the next step of the aim loop, 8 ms later, tries again.
+
+The helper keeps the window's state and repeats it in a `Report::kOverlay` packet, so a message lost on the way is corrected by the next one instead of leaving the two sides disagreeing. It sends that packet on every key edge that asks for something, including one that asks for the state the helper already had, because the report is not acknowledged and a socket that is momentarily full drops it. What the app knows about the window belongs to the connection it was told on: `TouchLink` forgets it when the connection closes, so a restarted helper is asked afresh instead of being credited with the old one's answer.
+
+The way out is separate from all of it and must never depend on a setting: holding both volume keys for a moment gives the touchscreen back and stops the helper. A key pressed while the other one is already down is treated as part of that escape and does not move the window.
+
 ## The overlay
 
 The overlay is two windows added with `WindowManager`, managed by `OverlayController`:
