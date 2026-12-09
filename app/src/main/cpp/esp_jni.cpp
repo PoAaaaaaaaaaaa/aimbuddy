@@ -133,6 +133,10 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.aim.depth.nearHeightPx = settings.aimNearHeightPx;
     config.aim.depth.farHeightPx = settings.aimFarHeightPx;
     config.aim.farHeadPosition = settings.aimFarHeadPosition;
+    // The shape of a hand: the reaction, the flick, the uneven closing speed and the pauses. It only scales what the
+    // loop already decides, so the loop's own tuning above is untouched by it.
+    config.aim.humanAim = settings.humanAim;
+    config.aim.humanAimAmount = settings.humanAimAmount;
     const aimbuddy::TouchArea touchArea = settings.touchAreaOn(displayWidth, displayHeight);
     config.aim.anchorX = touchArea.centerX;
     config.aim.anchorY = touchArea.centerY;
@@ -148,6 +152,9 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.learned.gainY = settings.learnedGainY;
     config.learned.delayS = settings.learnedDelayMs * 0.001f;
     config.learnedConfidence = settings.learnedConfidence;
+    // The floating window's volume-key gesture, which the touch helper reads from the keys it already has open.
+    config.overlayVolumeSwitch = settings.overlayVolumeSwitch;
+    config.overlayVolumeEdge = settings.overlayVolumeEdge;
     return config;
 }
 
@@ -469,6 +476,8 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     // The pipeline's picture tracker needs to know what is being followed. This is the one place the two are wired
     // together, which is why the aim loop reports the lock through a callback instead of reaching for the pipeline.
     g_aimLoop.setLockSink([](int trackId) { g_pipeline.setLockedTrackId(trackId); });
+    // The floating window is Kotlin's, so a change of its state from the volume keys is passed up through a callback.
+    g_aimLoop.setOverlaySink([](bool shown) { NotifyOverlayVisibilityChanged(shown); });
     g_aimLoop.start();
     return JNI_TRUE;
 }
@@ -784,6 +793,14 @@ void NotifyStreamerModeChanged(bool enabled) { callBridge("onStreamerModeChanged
 
 /** Tells Kotlin the player pressed "Stop" in the overlay menu. Called from the overlay's render thread. */
 void NotifyStopRequested() { callBridge("onStopRequested", "()V", false, false); }
+
+/**
+ * Tells Kotlin the player asked, with the volume keys, for the floating window to be shown or hidden. Called from the
+ * aim loop's thread, which is why it goes through the same attach-on-demand path as the other callbacks.
+ */
+void NotifyOverlayVisibilityChanged(bool shown) {
+    callBridge("onOverlayVisibilityChanged", "(Z)V", true, shown);
+}
 
 // Pages are validated again in Kotlin; an unknown action cannot open an arbitrary intent.
 void NotifyOverlayAction(int action) {

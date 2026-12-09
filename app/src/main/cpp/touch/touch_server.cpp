@@ -41,6 +41,14 @@ constexpr int kVirtualDeviceSettleMs = 300;
 constexpr uint16_t kKeyVolumeDown = 114;
 constexpr uint16_t kKeyVolumeUp = 115;
 
+/// How long the extra finger may go without a command from the app before the helper re-reports it drifting.
+///
+/// A finger the app is holding still is reported at the same coordinate, again and again, at the rate the app steps.
+/// A thumb is never that still. When the app has said nothing for this long the helper nudges the reported position
+/// itself, which is the same thing a hand does when it rests on glass. 120 ms is slower than the loop's own step
+/// (8 ms), so an aim that is genuinely moving is never interfered with.
+constexpr int64_t kStillFingerNs = 120'000'000;
+
 bool g_verbose = false;
 
 /// Prints a line to stderr, where the app collects what the helper has to say.
@@ -341,6 +349,14 @@ void TouchServer::tick() {
     }
 
     reportPlayerFingers(now);
+
+    // A finger the app is holding still is re-reported wandering, the way a thumb on glass does. This is the other
+    // half of the humanisation: the touch layer producing coordinates at all is what a game reads.
+    if (phase_ == Phase::kMerging && mux_ && mux_->isAimDown() && lastAimCommandNs_ > 0 &&
+        now - lastAimCommandNs_ >= kStillFingerNs) {
+        mux_->nudgeAim();
+        lastAimCommandNs_ = now;
+    }
 }
 
 /// Tells the app how fast the player's fingers move: each tick while one is down, and once more when the last lifts.
@@ -482,6 +498,13 @@ bool TouchServer::handleRequest(const RequestPacket& packet) {
             display_.panelHeight = packet.b;
             SAY_VERBOSE("panel %d x %d", display_.panelWidth, display_.panelHeight);
             break;
+        case Request::kKeys:
+            gesture_.configure(packet.a != 0, packet.b);
+            SAY_VERBOSE("volume keys for the floating window %s, acting on the %s",
+                        gesture_.listening() ? "on" : "off", gesture_.edge() == KeyGesture::kOnPress ? "press" : "release");
+            // The helper's idea of the overlay's state is what the app must adopt, so tell it now.
+            sendOverlay(overlayShown_);
+            break;
         case Request::kEngage:
             engage();
             break;
@@ -515,6 +538,7 @@ void TouchServer::handleAim(const RequestPacket& packet) {
     }
     if (static_cast<Request>(packet.type) == Request::kAimUp) {
         mux_->aimUp();
+        lastAimCommandNs_ = 0;
     } else {
         const float x = bitsToFloat(packet.a);
         const float y = bitsToFloat(packet.b);
@@ -527,6 +551,7 @@ void TouchServer::handleAim(const RequestPacket& packet) {
         } else {
             mux_->aimMove(raw.x, raw.y);
         }
+        lastAimCommandNs_ = nowNs();
     }
     checkVirtualDevice();
 }
@@ -540,6 +565,27 @@ void TouchServer::send(const ReportPacket& packet) {
 }
 
 void TouchServer::sendStatus(State state, Reason reason) { send(makeStatus(state, reason)); }
+
+void TouchServer::sendOverlay(bool shown) { send(makeOverlay(shown)); }
+
+/// One edge of a volume key. What the edges mean is the gesture's business (see KeyGesture); this only routes them,
+/// because the keys are read here, and tells the app when the answer changed.
+void TouchServer::handleVolumeKey(uint16_t code, bool down) {
+    if (!gesture_.listening()) {
+        return;
+    }
+    const KeyGesture::Ask ask = gesture_.key(code == kKeyVolumeUp, down);
+    if (ask == KeyGesture::kNone) {
+        return;
+    }
+    const bool shown = ask == KeyGesture::kShow;
+    if (shown == overlayShown_) {
+        return;   // already the way it was asked to be: nothing to send, nothing to say
+    }
+    overlayShown_ = shown;
+    sendOverlay(shown);
+    say("volume %s: the floating window is %s", shown ? "up" : "down", shown ? "shown" : "hidden");
+}
 
 // ---------------------------------------------------------------------------------------------
 // The touchscreen
@@ -624,6 +670,9 @@ void TouchServer::readKeys(int fd) {
             } else if (events[i].code == kKeyVolumeDown) {
                 volumeDownHeld_ = held;
             }
+            if (events[i].code == kKeyVolumeUp || events[i].code == kKeyVolumeDown) {
+                handleVolumeKey(events[i].code, held);
+            }
         }
     }
 }
@@ -638,6 +687,8 @@ void TouchServer::dropKeyDevice(int fd) {
     keyFds_.erase(std::remove(keyFds_.begin(), keyFds_.end(), fd), keyFds_.end());
     volumeUpHeld_ = false;
     volumeDownHeld_ = false;
+    // A key that was down on the device that went away is not down any more, and must not be finished as a press.
+    gesture_.forget();
 }
 
 void TouchServer::checkVirtualDevice() {

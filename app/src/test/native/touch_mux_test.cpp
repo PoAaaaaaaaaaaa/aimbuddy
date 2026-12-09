@@ -411,8 +411,25 @@ TEST(mux_applies_a_waiting_lift_after_the_group) {
     CHECK(rig.reader.problems().empty());
 }
 
+TEST(the_extra_fingers_ids_look_like_the_kernels_not_a_counter) {
+    // A touchscreen numbers its fingers itself, and the numbers are arbitrary: a driver may start at 3, or at 17, or
+    // wrap to 0. A program that numbered them 1, 2, 3 in order would be the only device on the phone doing so. Two
+    // multiplexers (two runs, two phones) therefore must not hand out the same first id, and none may start at one.
+    int firsts[2] = {-1, -1};
+    for (int run = 0; run < 2; ++run) {
+        Rig rig;
+        rig.screen.down(0, 900, 100, 100);   // the player's finger, far from anywhere the extra finger could take
+        rig.mux.aimDown(500, 500);
+        firsts[run] = rig.reader.lastFrame().idIn(kAimSlot);
+        CHECK(firsts[run] != 900);           // never a real finger's id
+        CHECK(firsts[run] > 1);              // and not the low counter a script would use
+        CHECK(rig.reader.problems().empty());
+    }
+    CHECK(firsts[0] != firsts[1]);
+}
+
 TEST(mux_gives_the_extra_finger_an_id_no_real_finger_uses) {
-    // The extra finger's ids count up from 1, so a real finger holding id 1 must be avoided.
+    // The extra finger's ids are its own, so a real finger holding a neighbouring one must be avoided.
     Rig rig;
     rig.screen.down(0, 1, 100, 100);
     rig.mux.aimDown(500, 500);
@@ -800,5 +817,80 @@ TEST(humanised_finger_keeps_one_size_for_the_whole_contact) {
         // same number. Either way it must never be a different one: a size that moved with the position would be a
         // signature of its own.
         CHECK(after == major);
+    }
+}
+
+TEST(a_still_finger_keeps_reporting_movement_the_way_a_thumb_does) {
+    // A finger the app is holding still used to be reported at exactly the same coordinate, again and again. A thumb
+    // resting on glass is never that still: the pad rolls, the phone is held in a hand, the panel reports a unit of
+    // movement now and then. The touch layer therefore re-reports the finger wandering a little, and this is what
+    // keeps a held aim from being a stream of identical reports.
+    Rig rig;
+    TouchMux::Humanisation on;
+    on.positionJitter = 2;
+    on.styleJitter = 0.04f;
+    rig.mux.setHumanisation(on);
+    rig.mux.aimDown(6000, 9000);
+
+    const int startX = rig.reader.lastFrame().xIn(kAimSlot);
+    const size_t before = rig.reader.frames().size();
+    int changes = 0;
+    int previous = startX;
+    for (int i = 0; i < 40; ++i) {
+        if (rig.mux.nudgeAim()) {
+            const int x = rig.reader.lastFrame().xIn(kAimSlot);
+            if (x != previous) {
+                ++changes;
+            }
+            previous = x;
+            // A thumb's drift is a pixel or two, never a slide: the aim is not steered by this.
+            CHECK(x >= 6000 - 3 && x <= 6000 + 3);
+        }
+    }
+    CHECK(rig.reader.frames().size() > before);
+    CHECK(changes > 10);   // most nudges land somewhere new
+    CHECK(rig.reader.problems().empty());
+}
+
+TEST(a_still_finger_drift_is_off_when_the_humanisation_is) {
+    // The bookkeeping tests compare exact coordinates, and so does anything that needs the finger to stay put. With
+    // the humanisation off, nothing nudges the finger at all.
+    Rig rig;
+    rig.mux.aimDown(6000, 9000);
+    const size_t before = rig.reader.frames().size();
+    for (int i = 0; i < 20; ++i) {
+        CHECK(!rig.mux.nudgeAim());
+    }
+    CHECK(rig.reader.frames().size() == before);
+}
+
+TEST(a_still_finger_is_not_nudged_while_it_is_up) {
+    Rig rig;
+    TouchMux::Humanisation on;
+    on.positionJitter = 2;
+    rig.mux.setHumanisation(on);
+    CHECK(!rig.mux.nudgeAim());
+    rig.mux.aimDown(6000, 9000);
+    rig.mux.aimUp();
+    CHECK(!rig.mux.nudgeAim());
+}
+
+TEST(a_moving_finger_ends_where_it_was_last_asked_to_be) {
+    // The drift wanders around the place the app asked for, not around wherever the last nudge left it: a finger that
+    // is moved and then held must not slowly walk away from the target.
+    Rig rig;
+    TouchMux::Humanisation on;
+    on.positionJitter = 2;
+    rig.mux.setHumanisation(on);
+    rig.mux.aimDown(6000, 9000);
+    for (int i = 0; i < 10; ++i) {
+        rig.mux.nudgeAim();
+    }
+    rig.mux.aimMove(7200, 9800);
+    for (int i = 0; i < 10; ++i) {
+        rig.mux.nudgeAim();
+        const SeenFrame& frame = rig.reader.lastFrame();
+        CHECK(frame.xIn(kAimSlot) >= 7200 - 3 && frame.xIn(kAimSlot) <= 7200 + 3);
+        CHECK(frame.yIn(kAimSlot) >= 9800 - 3 && frame.yIn(kAimSlot) <= 9800 + 3);
     }
 }

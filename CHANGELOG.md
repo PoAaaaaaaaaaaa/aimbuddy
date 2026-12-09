@@ -2,6 +2,87 @@
 
 All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added — the volume keys show and hide the floating window
+
+The overlay is the one part of the app a player wants out of the way for a moment without ending the run: the boxes are
+a distraction while looting, and the icon sits over the map. Volume up now brings the window back and volume down puts
+it away. Hiding it stops nothing — capture, detection and the aim keep working, so the next press brings the boxes
+straight back instead of starting everything again.
+
+The keys are read by the touch helper, which already has their devices open, so this works while the game is in front
+and needs no window of the app to be focused. Both sides keep the window's state: the helper decides from the keys and
+reports what it decided, so a message lost on the way is corrected by the next one rather than leaving the two
+disagreeing about whether the overlay is up.
+
+The way out is untouched: holding both volume keys still gives the touchscreen back, whatever the setting says. A key
+pressed while the other one is already down is treated as part of that escape and does not move the window.
+
+`overlayVolumeSwitch` turns the whole thing off, for a player who wants the volume keys to stay the game's; and
+`overlayVolumeEdge` chooses whether the keys act on the press (the default, so the window appears when the key goes
+down) or on the release, which is there for a phone whose keys chatter.
+
+### Fixed — the PID's brake no longer cancels the lead the feed-forward gives a running target
+
+The brake is taken on the target's own screen velocity and is subtracted from the command, while the feed-forward adds
+that same velocity divided by the camera's gain. A brake taken on the whole of it therefore does not damp the arrival
+at all — it takes back the lead, and the faster the target the more it takes back. Measured on the project's simulated
+game at 15 detections a second with boxes a few pixels off: a target running at 300 px/s held 16 px of RMS error with
+the brake off and 37 px with a brake of 1.0; at 900 px/s, 52 px became 85 px. The shipped defaults were not immune —
+`autoTune` gives a moving target a brake of about 0.5, which cost 5% at 300 px/s and 3% at 900.
+
+The brake now acts on the share of that velocity the feed-forward is *not* already answering, so a straight runner keeps
+its lead while the brake still resists the carry-over a strafe's reversal produces. Under the same conditions the brake
+at 1.0 now gives 3.1 → 2.4 px on a still target, 118.2 → 116.2 px on a violent strafe, 16.1 → 17.7 px on a runner, and
+52.4 → 55.0 px at 900 px/s: it finally helps where it is meant to, and no longer costs what it used to.
+
+Two alternatives were tried and rejected on measurement, not on taste. A brake on the *error's* rate — the textbook D
+term — gave 385 px of RMS error against 118 px on a violent strafe, because at 125 control steps a second a difference
+of two errors is mostly three pixels of detector noise. And gating the brake on `movingShare` alone, without the
+remainder, changed nothing: the feed-forward was being cancelled whenever that share was positive.
+
+Three regression tests in `aim_brake_test.cpp` pin the property down — the brake may never make a runner harder to hold
+than no brake, must not change where a straight runner is aimed, and must not cost a reversing target either. They fail
+on the previous code and pass now. `aim_does_not_brake_on_a_velocity_it_does_not_believe` covers the same hazard for a
+speed estimate the tracker will not vouch for.
+
+The native suite was run against production C++ on the device. All 59 tests selected by `aim_` pass. The complete suite
+is 443 tests with 12 failures, the same twelve that fail without these changes: a missing legacy int8 fixture, one
+camera-calibration confidence assertion, nine `screenrecord` tests that need a phone's script environment, and a
+touch-ID expectation that differs on-device.
+
+### Added — the aim moves the way a hand does
+
+A perfectly tuned feedback law is, unfortunately, also a recognisable one: it leaves the moment a target appears,
+always after the same delay, closes at an even pace, and then holds the finger absolutely still. A thumb does none of
+those things. `core/human_aim.h` now gives the aim the shape of one:
+
+- **a reaction** of 55 to 210 ms before it starts moving, paid once per target rather than once per step, so a new
+  target is reached for the way a person reaches for it;
+- **a flick** that comes in over a tenth of a second and slightly too hard, followed by the smaller correction a person
+  makes — capped, because an overshoot big enough to be visible is a worse aim, not a more human one;
+- **an uneven closing speed**, wandering slowly around one, so no two gaps are closed in quite the same time;
+- **short pauses** of 40 to 120 ms while the crosshair is already close, because a person re-reads the screen.
+
+It only ever scales what the loop decides (about 0.65 to 1.15) plus a moment of holding still, never replaces it, so
+the loop's stability margins are not spent on it. With the setting off — and with the amount at zero — every trait is
+exactly neutral, which is what keeps the whole measured test suite describing what a run actually does.
+
+The other half of looking human is in the touch layer: a finger the app is holding still used to be reported at the
+same coordinate again and again, which is the plainest signature a script leaves. `TouchMux::nudgeAim()` now re-reports
+it wandering a unit or two around the place the app asked for, at most every 120 ms, so a held aim keeps moving the way
+a thumb resting on glass does. With the humanisation off nothing nudges anything, so the exact-value tests are
+untouched.
+
+`humanAim` and `humanAimAmount` are both saved, and both are in the overlay menu and the app's settings screen.
+
+### Changed — the assist's finger keeps reporting while it is held still
+
+See above: `TouchMux::aimDown` and `aimMove` remember the place the app asked for, and the helper's timer nudges the
+reported position around it. A move that follows a nudge still ends at the place the app asked for, so the drift cannot
+walk the finger away from the target.
+
 ## [0.3.6] - 2026-12-02
 
 ### Fixed — the recording size is only scaled when the saving is worth the resampling

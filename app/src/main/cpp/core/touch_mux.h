@@ -127,6 +127,23 @@ public:
     /// Lifts the extra finger.
     void aimUp();
 
+    /**
+     * Re-reports the extra finger at a neighbouring pixel, for a touch that is not moving.
+     *
+     * A finger held on glass is never still: the pad rolls, the phone is held in a hand, the panel reports a unit of
+     * movement now and then. A program that stops writing coordinates the instant it is "on target" produces a stream
+     * of identical reports, which is one of the plainest things a game can look for. This nudges the reported position
+     * a raw unit or two around the place the app asked for, so the stream keeps moving the way a thumb does. It is
+     * bounded by the humanisation's position jitter and does nothing when that is off, so the bookkeeping the tests
+     * compare exactly is untouched.
+     *
+     * Does nothing while the finger is up. Returns true when it wrote a new position.
+     */
+    bool nudgeAim();
+
+    /// Forgets the position the extra finger was last asked to go to.
+    void forgetAimPlace();
+
     /// Lifts every contact on the merged screen and forgets them. Used when taking leave of the screen.
     void releaseAll();
 
@@ -171,6 +188,8 @@ private:
     void endContact(int slot);
     bool outputIdInUse(int32_t id) const;
     int32_t nextFreeOutputId(int32_t avoid);
+    /// Starts the extra finger's ids from a random place, so they look like the kernel's own rather than a counter.
+    void randomiseIdOrigin();
     void finishFrame();
     int activeContactCount() const;
 
@@ -187,6 +206,10 @@ private:
     void applyAimMove(int32_t x, int32_t y);
     void applyAimUp();
     int32_t clampToAxis(uint16_t code, int32_t value) const;
+
+    /// Where the app has asked the extra finger to be, in raw units, which the drift wanders around.
+    int32_t aimX_ = 0;
+    int32_t aimY_ = 0;
 
     /// A random number in [-bound, bound], from the generator below.
     int32_t jitter(int32_t bound);

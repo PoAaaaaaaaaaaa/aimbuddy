@@ -53,6 +53,18 @@ public:
     void aimUp();
     void ping();
 
+    /**
+     * Asks the helper to read the volume keys for the floating window: whether to listen, and whether to act on the
+     * press (0) or the release (1). Volume up shows the window and volume down hides it.
+     */
+    void keys(bool listen, int edge);
+
+    /** What the helper last said about the floating window: true while it should be shown. */
+    bool overlayShown() const { return overlayShown_.load(std::memory_order_acquire); }
+
+    /// True once the helper has said anything about the floating window, so a caller can tell its state from a default.
+    bool hasOverlayWord() const { return overlayKnown_.load(std::memory_order_acquire); }
+
     /// Reads what the helper has said, without waiting.
     void pollReports();
 
@@ -87,6 +99,8 @@ private:
     std::atomic<uint8_t> state_{static_cast<uint8_t>(protocol::State::kStopped)};
     std::atomic<uint16_t> reason_{0};
     std::atomic<int64_t> lastSendNs_{0};
+    std::atomic<bool> overlayShown_{true};
+    std::atomic<bool> overlayKnown_{false};
 
     mutable std::mutex playerMutex_;   ///< Guards the report below, which the aim loop reads while the poll writes it.
     PlayerReport player_;

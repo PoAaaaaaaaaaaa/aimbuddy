@@ -141,6 +141,35 @@ struct Settings {
     bool streamerMode = false;            ///< Hide the overlay from screenshots and recordings.
     int language = 0;                     ///< 0 English, 1 Chinese, 2 Russian.
 
+    // --- Volume keys for the floating window ---
+    /**
+     * Whether the volume keys show and hide the floating overlay.
+     *
+     * The overlay is the one part of the app a player wants out of the way for a moment without ending the run: the
+     * boxes are a distraction while looting, and the icon sits over the map. One key shows it and the other hides it,
+     * so nothing is guessed from how the player presses: volume up brings the window back, volume down puts it away.
+     * The keys are read by the touch helper, which already has their devices open, so it works while the game is in
+     * front and needs no window of the app to be focused. Holding both keys together still takes the touchscreen
+     * back, whatever this says.
+     */
+    bool overlayVolumeSwitch = true;
+    /// Whether the keys act on press or on release. A press is the default: the player asks for the window now, and it
+    /// appears now. A release is there for a phone whose keys chatter, since a release is seen once.
+    int overlayVolumeEdge = 0;
+
+    // --- Aiming like a hand rather than a machine ---
+    /**
+     * Whether the aim moves the way a hand does: it reacts after a human pause, drifts by a pixel or two, closes at
+     * an uneven speed, and now and then holds still for a moment before correcting again.
+     *
+     * A perfect exponential approach, entered at exactly the same instant every time, is not what a thumb produces;
+     * it is a straight line of equal steps at equal intervals, which is the one thing a game can look for. This is a
+     * preference and not a different controller: the loop's law is unchanged, and with the amount at zero the aim is
+     * bit for bit the aim the measurements were taken on.
+     */
+    bool humanAim = true;
+    float humanAimAmount = 0.6f;          ///< 0 to 1: how pronounced the human traits are. 0 is the plain loop.
+
     /// Brings every value into its allowed range.
     void clamp();
 

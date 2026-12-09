@@ -341,6 +341,24 @@ private fun AimGroup(settings: SettingsView, actions: SettingsActions) {
                 onSelect = { actions.set("aimSwitching", it.toString()) },
             )
         }
+        row {
+            SwitchRow(
+                title = stringResource(R.string.s_human_aim),
+                subtitle = stringResource(R.string.s_human_aim_hint),
+                checked = settings.bool("humanAim", true),
+                onCheckedChange = { actions.set("humanAim", if (it) "1" else "0") },
+            )
+        }
+        row {
+            val amount = settings.float("humanAimAmount", 0.6f)
+            SliderRow(
+                title = stringResource(R.string.s_human_amount),
+                value = amount,
+                range = 0f..1f,
+                valueText = "${(amount * 100).roundToInt()}%",
+                onValueChange = { actions.set("humanAimAmount", it.toString()) },
+            )
+        }
     }
 }
 
@@ -431,6 +449,22 @@ private fun AppGroup(settings: SettingsView, appearance: Appearance, actions: Se
             )
         }
         toggleRow("streamerMode", R.string.s_streamer, false, settings, actions)
+        row {
+            SwitchRow(
+                title = stringResource(R.string.s_volume_switch),
+                subtitle = stringResource(R.string.s_volume_switch_hint),
+                checked = settings.bool("overlayVolumeSwitch", true),
+                onCheckedChange = { actions.set("overlayVolumeSwitch", if (it) "1" else "0") },
+            )
+        }
+        row {
+            SegmentedRow(
+                title = stringResource(R.string.s_volume_edge),
+                options = listOf(stringResource(R.string.s_volume_on_press), stringResource(R.string.s_volume_on_release)),
+                selected = settings.int("overlayVolumeEdge", 0).coerceIn(0, 1),
+                onSelect = { actions.set("overlayVolumeEdge", it.toString()) },
+            )
+        }
     }
 }
 

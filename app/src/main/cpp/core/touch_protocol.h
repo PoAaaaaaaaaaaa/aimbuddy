@@ -34,6 +34,15 @@ enum class Request : uint8_t {
     kPing = 9,       ///< Heartbeat. The helper lets go of the touchscreen if these stop.
     kQuit = 10,      ///< Shut down.
     kPanel = 11,     ///< a: panel width, b: panel height, in pixels as the panel was built (portrait for a phone). Sent before kConfigure.
+    /**
+     * The volume keys that show and hide the floating window: a is 1 to listen and 0 to ignore; b is what to read,
+     * 0 the press and 1 the release.
+     *
+     * The keys are read by the helper, which already has their devices open, so they work while the game is in front
+     * and need no window of the app. Volume up shows the window and volume down hides it, so nothing has to be guessed
+     * from how the player presses. Holding both keys together still gives the touchscreen back, whatever this says.
+     */
+    kKeys = 12,
 };
 
 /// What the helper tells the app.
@@ -42,6 +51,13 @@ enum class Report : uint8_t {
     kStatus = 2,  ///< state and reason describe where things stand.
     kPlayer = 3,  ///< What the player's own fingers are doing, while the helper holds the screen. a: how many are down,
                   ///< b and c: the speed of the quickest on the left and on the right half of the display, in pixels a second.
+    /**
+     * The floating window should be shown or hidden, because the player made the volume-key gesture.
+     *
+     * a is the state the helper wants, 1 for shown and 0 for hidden. The helper keeps it, so a message lost on the way
+     * is corrected by the next one instead of leaving the two sides disagreeing about whether the overlay is up.
+     */
+    kOverlay = 4,
 };
 
 /// Where the helper stands.
@@ -141,6 +157,19 @@ inline ReportPacket makeReady(int slotCount, int rawMaxX, int rawMaxY) {
     packet.b = rawMaxX;
     packet.c = rawMaxY;
     return packet;
+}
+
+/// Says whether the floating window should be up (1) or down (0).
+inline ReportPacket makeOverlay(bool shown) {
+    ReportPacket packet;
+    packet.type = static_cast<uint8_t>(Report::kOverlay);
+    packet.a = shown ? 1 : 0;
+    return packet;
+}
+
+/// Asks the helper to read the volume keys for the floating window.
+inline RequestPacket makeKeysRequest(bool listen, int edge) {
+    return makeRequest(Request::kKeys, listen ? 1 : 0, edge);
 }
 
 /// The secret that proves a client is the app, as two halves for the two packets that carry it.

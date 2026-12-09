@@ -172,6 +172,9 @@
     <string name="s_balanced">Balanced</string>
     <string name="s_quick">Quick</string>
     <string name="s_aim_footer">One correction lifts the finger once the crosshair is on a target and leaves the aiming to you until the next one. Sticky keeps a target longer before moving to another that is closer; Quick moves at once.</string>
+    <string name="s_human_aim">Aim like a hand</string>
+    <string name="s_human_aim_hint">Reacts late, flicks past a little, closes unevenly, pauses now and then.</string>
+    <string name="s_human_amount">How human</string>
     <string name="s_sensitivity">Camera sensitivity</string>
     <string name="s_delay">Response delay</string>
     <string name="s_invert">Invert vertical</string>
@@ -193,6 +196,11 @@
     <string name="s_streamer">Streamer mode</string>
     <string name="streamer_menu_unavailable">This phone does not let the menu be hidden from recordings, so in streamer mode it stays closed. Turn streamer mode off to open it.</string>
     <string name="s_streamer_footer">Nothing is drawn over the game, and the button turns invisible but stays where it is: tap there to open the menu, hold to stop. The notification has a Menu button too. Aim assist keeps working. While the menu is open, a recording shows a black panel where it is and the game everywhere else. The touch area and the detection colour cannot be set in streamer mode.</string>
+    <string name="s_volume_switch">Volume keys for the overlay</string>
+    <string name="s_volume_switch_hint">Volume up shows the floating window, volume down hides it. The assist keeps running.</string>
+    <string name="s_volume_edge">When the key acts</string>
+    <string name="s_volume_on_press">On press</string>
+    <string name="s_volume_on_release">On release</string>
     <string name="s_reset">Reset all settings</string>
     <string name="s_reset_title">Reset all settings?</string>
     <string name="s_reset_message">Everything goes back to how it started. Your language stays.</string>

@@ -98,6 +98,8 @@ AimLoop::Stats AimLoop::stats() const {
     stats.helperReason = link_->reason();
     stats.fingerDown = fingerDown_.load(std::memory_order_relaxed);
     stats.lockedTrack = lockedTrack_.load(std::memory_order_relaxed);
+    stats.overlayShown = link_->overlayShown();
+    stats.overlayKnown = link_->hasOverlayWord();
     return stats;
 }
 
@@ -124,6 +126,12 @@ void AimLoop::run() {
         link_->pollReports();
 
         const bool active = config_.enabled && link_->isConnected();
+        if (link_->isConnected()) {
+            // The window gesture is the helper's to read: it has the key devices open, and it works whether or not the
+            // assist is switched on. It is re-sent once per connection, and the helper keeps the state itself.
+            syncKeysConfig();
+            reportOverlay();
+        }
         if (active) {
             syncDisplayWithHelper();
             stepWhileActive(nowNs);
@@ -189,6 +197,35 @@ void AimLoop::keepHeartbeat(int64_t nowNs, int64_t maxSilenceNs) {
     if (nowNs - link_->lastSendNs() >= maxSilenceNs) {
         link_->ping();
     }
+}
+
+/// Tells a newly connected helper what to listen for, once per connection.
+void AimLoop::syncKeysConfig() {
+    const uint32_t session = link_->session();
+    if (sentKeysConfig_ && keysConfigSession_ == session) {
+        return;
+    }
+    sentKeysConfig_ = true;
+    keysConfigSession_ = session;
+    link_->keys(config_.overlayVolumeSwitch, config_.overlayVolumeEdge);
+    if (config_.overlayVolumeSwitch) {
+        LOGI("Volume up shows and volume down hides the floating window, on the %s",
+             config_.overlayVolumeEdge == 0 ? "press" : "release");
+    }
+}
+
+/// Passes a change of the floating window's state up to whoever owns the windows, once per change.
+void AimLoop::reportOverlay() {
+    if (!overlaySink_ || !link_->hasOverlayWord()) {
+        return;
+    }
+    const bool shown = link_->overlayShown();
+    if (shown == reportedOverlay_) {
+        return;
+    }
+    reportedOverlay_ = shown;
+    LOGI("The floating window is %s", shown ? "shown" : "hidden");
+    overlaySink_(shown);
 }
 
 /// What the player's own hands are doing, as far as the touch helper has said.

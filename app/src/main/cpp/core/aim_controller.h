@@ -11,6 +11,7 @@
 #include "auto_tune.h"
 #include "camera_motion.h"
 #include "depth_ekf.h"
+#include "human_aim.h"
 #include "model_profile.h"
 #include "tracker.h"
 
@@ -95,6 +96,17 @@ struct AimSettings {
      */
     bool autoTune = true;
 
+    /**
+     * Whether the aim moves the way a hand does, and how pronounced that is (0 to 1).
+     *
+     * The law below is unchanged either way; what this adds is the shape of a thumb: a short reaction before the
+     * first move, a flick that comes in a little too hard and is corrected, an uneven closing speed, a slow wander,
+     * and pauses while the hand re-reads the screen. See core/human_aim.h for what each of them is for and how far
+     * it is allowed to go. With this off the aim is exactly the aim the loop was measured on.
+     */
+    bool humanAim = false;
+    float humanAimAmount = 0.0f;
+
 };
 
 /// What the controller wants done with the assist's finger this step.
@@ -161,6 +173,11 @@ struct AimTelemetry {
     float tunedLoopDelayS = 0.0f;        ///< The dead time the two were worked out for: the camera's delay plus the picture's age.
     float tunedDisturbance = 0.0f;       ///< How fast the tracked target was being dragged about, in its own body heights a second.
     float tunedConfidenceScale = 0.0f;   ///< < 1 while the camera's answer was still a guess.
+
+    // --- How the aim moved, when it is set to move like a hand (see core/human_aim.h) ---
+    float humanScale = 1.0f;     ///< How much of the loop's step this step used, 0 while reacting or paused...
+    bool humanPaused = false;    ///< ...and whether the hand was holding still on purpose.
+    int humanReactions = 0;      ///< Targets taken up, which is how many times the reaction was paid.
 };
 
 /**
@@ -210,7 +227,7 @@ public:
     AimController(const AimSettings& settings, CameraMotion* motion);
 
     /// Replaces the settings. Call from the same thread as step().
-    void setSettings(const AimSettings& settings) { settings_ = settings; }
+    void setSettings(const AimSettings& settings);
     const AimSettings& settings() const { return settings_; }
 
     /// Where the in-game crosshair is, in display pixels.
@@ -311,7 +328,7 @@ private:
     void endRun();
     void forgetFinger();
     FingerStep planFingerStep(int64_t nowNs, const CameraResponse& response, const Pursuit& pursuit,
-                              const PlayerInput& player, float dt);
+                              const PlayerInput& player, float dt, float humanScale);
     AimOutput moveFinger(int64_t nowNs, float dt, const Pursuit& pursuit, FingerStep step);
     AimOutput lift();
     void noteFinger();
@@ -374,6 +391,9 @@ private:
     AimPid pid_;
     /// Works out the PID's two gains from the loop's own dead time, the disturbance and its calm (see auto_tune.h).
     AutoTuner tuner_;
+    /// The shape of a hand: the reaction, the flick, the wander and the pauses (see human_aim.h).
+    HumanAim humanAim_;
+    int humanTargetId_ = -1;     ///< The target the reaction was paid for, so it is paid once per target.
     PidGains activeGains_{};     ///< The gains the PID was last given, eased rather than stepped by the tuner.
     int filteredId_ = -1;        ///< The target filter_ describes, or -1.
     int64_t filterSeenNs_ = 0;   ///< The capture time of the last detection fed to filter_...

@@ -84,6 +84,10 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("aimNearHeightPx", s.aimNearHeightPx);
     visit("touchBackend", s.touchBackend);
     visit("captureBackend", s.captureBackend);
+    visit("overlayVolumeSwitch", s.overlayVolumeSwitch);
+    visit("overlayVolumeEdge", s.overlayVolumeEdge);
+    visit("humanAim", s.humanAim);
+    visit("humanAimAmount", s.humanAimAmount);
     visit("streamerMode", s.streamerMode);
     visit("language", s.language);
 }
@@ -239,6 +243,8 @@ void Settings::clamp() {
     }
     touchBackend = std::clamp(touchBackend, 0, 2);
     captureBackend = std::clamp(captureBackend, 0, 2);
+    overlayVolumeEdge = std::clamp(overlayVolumeEdge, 0, 1);
+    humanAimAmount = clampTo(std::isfinite(humanAimAmount) ? humanAimAmount : 0.6f, 0.0f, 1.0f);
     language = std::clamp(language, 0, 2);
 }
 
@@ -396,4 +402,4 @@ bool SettingsStore::saveIfChanged(const std::string& path) {
     return true;
 }
 
-}  // namespace aimbuddy
+}  // namespace aimbuddyaimbuddy

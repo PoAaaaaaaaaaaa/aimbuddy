@@ -252,7 +252,14 @@ void AimSettings::setSwitching(Switching switching) {
 }
 
 AimController::AimController(const AimSettings& settings, CameraMotion* motion)
-    : settings_(settings), motion_(motion) {}
+    : settings_(settings), motion_(motion) {
+    humanAim_.configure(settings.humanAim, settings.humanAimAmount);
+}
+
+void AimController::setSettings(const AimSettings& settings) {
+    settings_ = settings;
+    humanAim_.configure(settings.humanAim, settings.humanAimAmount);
+}
 
 AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const ModelProfile& profile,
                               const PlayerInput& player) {
@@ -293,6 +300,14 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
     telemetry_.errorY = pursuit.errorY;
     telemetry_.deadzone = pursuit.deadzone;
     telemetry_.movingShare = pursuit.movingShare;
+
+    // The hand, if the aim is set to move like one: it reacts late, comes in with a flick, closes unevenly and pauses
+    // now and then. It only ever scales what the loop below decides — see core/human_aim.h.
+    const HumanAim::Traits traits =
+        humanAim_.step(nowNs, dt, pursuit.distance, pursuit.deadzone, pursuit.body->height);
+    telemetry_.humanScale = traits.scale;
+    telemetry_.humanPaused = traits.holding;
+
     watchForSwinging(nowNs, dt, pursuit);
     if (cannotCloseOn(nowNs, tracker, *pursuit.body)) {
         // Not part of the scene: let go of it and of the finger, and look for another.
@@ -319,8 +334,16 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
         noteFinger();
         return out;
     }
-    const AimOutput out = touching_ ? moveFinger(nowNs, dt, pursuit, planFingerStep(nowNs, response, pursuit, player, dt))
-                                    : putFingerDown(nowNs, pursuit);
+    AimOutput out;
+    if (!touching_) {
+        // A hand that has not seen the target yet does not reach for it: the finger stays up until the reaction passes.
+        out = traits.ready ? putFingerDown(nowNs, pursuit) : AimOutput();
+    } else if (traits.holding) {
+        // The hand is holding still on purpose. The loop's error stays where it is, so nothing is lost by waiting.
+        out = AimOutput();
+    } else {
+        out = moveFinger(nowNs, dt, pursuit, planFingerStep(nowNs, response, pursuit, player, dt, traits.scale));
+    }
     noteFinger();
     return out;
 }
@@ -453,6 +476,7 @@ void AimController::forgetTarget() {
     rivalId_ = -1;
     landedId_ = -1;
     onTargetSinceNs_ = 0;
+    humanTargetId_ = -1;
     // The filter describes one target. Keeping it while the lock is gone would carry that target's speed and distance
     // onto whatever is locked next, which is how a lock that moves between two enemies at different ranges ends up
     // aiming at the wrong part of both.
@@ -549,6 +573,8 @@ void AimController::forgetScene() {
         givenUp_ = {};
     }
     forgetWatch();
+    humanAim_.reset();
+    humanTargetId_ = -1;
     release();
 }
 
@@ -759,7 +785,16 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
     const int nowCount = tracker.snapshot(nowNs, nowViews_.data(), kMaxTracks);
     const int chosen = selectTarget(nowNs, nowViews_.data(), nowCount, profile);
     if (chosen < 0) {
+        humanTargetId_ = -1;
         return false;
+    }
+    // A new target restarts the hand: it has not seen this one yet, so it does not reach for it at once.
+    if (nowViews_[chosen].id != humanTargetId_) {
+        humanTargetId_ = nowViews_[chosen].id;
+        humanAim_.beginTarget(nowNs);
+        if (humanAim_.enabled()) {
+            ++telemetry_.humanReactions;
+        }
     }
 
     // The filter is fed the track as it was measured — the snapshot at the instant of its last detection — rather
@@ -841,7 +876,6 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
     pursuit->deadzone = lerp(restingDeadzone, movingDeadzone, pursuit->movingShare);
     return true;
 }
-
 /**
  * Feeds the newest measurement of the followed target into the filter, and moves it to now.
  *
@@ -965,7 +999,7 @@ AimOutput AimController::putFingerDown(int64_t nowNs, const Pursuit& pursuit) {
 
 AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const CameraResponse& response,
                                                         const Pursuit& pursuit, const PlayerInput& player,
-                                                        float dt) {
+                                                        float dt, float humanScale) {
     const TrackView& body = *pursuit.body;
     const float blindness = motion_->blindness(nowNs);
     const float gainX = std::max(response.gainX, 0.05f);
@@ -1035,7 +1069,8 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
             tune.loopDelayS = std::max(0.0f, response.delayS) + frameAgeS_;
             // Whether the target is running, counted in its own body heights so a distant target counts the same as a
             // near one. A still target gets no brake: with nothing pushing the view, a brake only slows the arrival.
-            tune.targetSpeedBodiesPerS = std::hypot(body.velocityX, body.velocityY) / std::max(body.height, kSmallestBodyPx);
+            tune.targetSpeedBodiesPerS = std::hypot(body.velocityX, body.velocityY) /
+                                         std::max(body.height, kSmallestBodyPx);
             tune.cameraConfidence = motion_->confidence();
             tune.stability = stability_;
             const AutoTuneOutput tuned = tuner_.step(tune, activeGains_, dt);
@@ -1051,12 +1086,26 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
         // The setpoint is the edge of the dead zone, so the loop comes to rest there instead of hunting the centre.
         const float wantedX = pursuit.errorX * shrink;
         const float wantedY = pursuit.errorY * shrink;
-        // The derivative is taken on the target's own velocity, which the filter measured, so it is not a difference of
-        // two noisy errors. Positive velocity means the target is running away from the crosshair on that axis.
-        // The measurement whose rate the derivative wants is the target's own screen velocity, which the tracker
-        // measured with the camera's movement removed.
-        const float measuredRateX = body.velocityX;
-        const float measuredRateY = body.velocityY * yDirection;
+        // The derivative brakes the approach on the target's own screen velocity, which the tracker measured with the
+        // camera's movement removed — not a difference of two noisy errors, which at 125 steps a second amplifies three
+        // pixels of detector noise into hundreds of pixels a second and shakes the finger.
+        //
+        // What it must not do is brake on the part of that velocity the feed-forward above has already answered. The
+        // brake is *subtracted* from the command, so a brake taken on the whole speed cancels the feed-forward instead
+        // of damping anything: measured at 15 detections a second, a brake of 1.0 on a target running at 300 px/s took
+        // the aim from 16 px of RMS error to 37 px, and the faster the target the worse it got. Braking only on the
+        // remainder — the share of the target's speed the feed-forward is not already holding, because the strength or
+        // a blind camera holds it back, or because the target has just reversed and the lead has not caught up — leaves
+        // a straight runner its lead while still damping the transients a strafe is made of.
+        //
+        // A speed the tracker will not vouch for is not a speed at all: `movingShare` is the signal-to-noise test the
+        // feed-forward is gated by, and it is zero for an estimate no larger than its own uncertainty. Braking on that
+        // is not a small error either, for the same reason — an implausible velocity would cancel a correction that is
+        // perfectly well justified.
+        const float unheldShare = std::clamp(1.0f - followShare, 0.0f, 1.0f);
+        const float brakeTrust = pursuit.movingShare > 0.0f ? unheldShare : 0.0f;
+        const float measuredRateX = body.velocityX * brakeTrust;
+        const float measuredRateY = body.velocityY * yDirection * brakeTrust;
 
         float rateX = 0.0f;
         float rateY = 0.0f;
@@ -1065,8 +1114,12 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
         // Added to the feed-forward already in `step`, not assigned over it. Assigning was a real bug: it threw away
         // the whole velocity term, and the aim then trailed a runner by the full delay — 78 px behind a target crossing
         // at 900 px/s, which is most of a body.
-        step.x += rateX * dt;
-        step.y += rateY * dt * yDirection;
+        //
+        // `humanScale` is the shape of a hand: the flick, the uneven effort and the moment of holding still. The
+        // feed-forward above is not scaled by it, because holding a moving target needs the scene to keep sliding at
+        // the target's speed whatever the thumb is doing; it is the closing that a person does unevenly.
+        step.x += rateX * dt * humanScale;
+        step.y += rateY * dt * yDirection * humanScale;
         telemetry_.pidIntegralX = pid_.integralX();
         telemetry_.pidIntegralY = pid_.integralY();
     } else {

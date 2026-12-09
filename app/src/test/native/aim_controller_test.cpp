@@ -404,6 +404,60 @@ TEST(aim_makes_only_a_small_first_move_while_the_camera_is_unknown) {
     CHECK(travelled < 30.0f);    // but only a little, while nothing has shown its effect
 }
 
+TEST(aim_does_not_brake_on_a_velocity_it_does_not_believe) {
+    // A target three sightings old, with a deliberately wide speed uncertainty: the tracker has a speed estimate,
+    // but no confidence in it, so `movingShare` — the signal-to-noise test the feed-forward is gated by — is zero.
+    // The derivative must not brake on that speed. The brake is *added* to the command, so a velocity the loop does
+    // not believe can cancel or reverse a correction it does believe: with a brake worth 1.0 and a 900 px/s estimate,
+    // a 3 px error asks for 16 px/s of closing and the brake asks for 900 px/s the other way, and the finger sets off
+    // away from the target. The gate makes that term exactly inert, so the move with the brake enabled has to be the
+    // move without it.
+    const auto firstMove = [](bool derivativeEnabled) {
+        AimSettings settings = baseSettings();
+        settings.zone = AimZone::kCenter;
+        settings.autoTune = false;
+        settings.pid.derivative = derivativeEnabled;
+        settings.pid.derivativeShare = 1.0f;   // the measured figure: at 900 px/s it outweighs a small error
+        // A dead zone small enough that the 3 px gap below is a pursuit rather than "already on target".
+        settings.deadzoneBoxFraction = 0.001f;
+        settings.deadzoneMinPx = 1.0f;
+
+        CameraMotion motion;
+        // Keep the camera response known so this isolates velocity confidence, not gain learning.
+        motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
+        AimController controller(settings, &motion);
+        controller.setCrosshair(1347.0f, 490.0f);   // 3 px left of the aim point (1350, 490)
+
+        TrackerConfig trackerConfig;
+        // Deliberately broad initial speed uncertainty: three boxes do not yet justify treating the apparent motion
+        // as the target's own speed.
+        trackerConfig.initialSpeedPerBox = 30.0f;
+        Tracker tracker(trackerConfig);
+        const ModelProfile profile = ModelProfile::defaultsFor(1);
+        for (int frame = 0; frame < 3; ++frame) {
+            Detection d;
+            const float centerX = 1350.0f + 15.0f * frame;   // apparent motion to the right, away from the crosshair
+            d.x = centerX - 30.0f;
+            d.y = 400.0f;
+            d.width = 60.0f;
+            d.height = 180.0f;
+            d.score = 0.95f;
+            tracker.update(&d, 1, frame * 16 * kMs, nullptr);
+        }
+
+        CHECK(controller.step(100 * kMs, tracker, profile, PlayerInput()).action == AimAction::kTouchDown);
+        const AimOutput move = controller.step(108 * kMs, tracker, profile, PlayerInput());
+        CHECK(controller.telemetry().movingShare == 0.0f);   // the speed is not believed, which is what is being tested
+        CHECK(move.action == AimAction::kTouchMove);
+        return move.x;
+    };
+
+    const float withDerivative = firstMove(true);
+    const float withoutDerivative = firstMove(false);
+    CHECK(withDerivative > 1800.0f);   // the finger goes towards the target, not away from it
+    CHECK_NEAR(withDerivative, withoutDerivative, 0.05f);
+}
+
 TEST(the_stability_factor_calms_a_loop_that_swings) {
     // The camera is measured as 1.5 and is really 4: a loop that trusted that would swing. With
     // learning off nothing corrects the figure, so the only protection is the stability factor,

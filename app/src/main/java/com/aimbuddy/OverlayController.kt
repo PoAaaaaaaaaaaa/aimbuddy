@@ -93,6 +93,25 @@ class OverlayController(
 
     val isShown: Boolean get() = surface != null
 
+    /**
+     * Shows or hides the windows without ending the run.
+     *
+     * This is what the volume-key gesture does: the boxes and the icon are a distraction while looting or reading the
+     * map, and a player wants them out of the way for a moment without stopping the assist and starting it again. The
+     * capture, the detection and the aim keep running while the windows are away, so showing them again is instant and
+     * the aim never pauses. Nothing here touches the settings: the choice lasts for this run, not for the next one.
+     */
+    fun setVisible(shown: Boolean) {
+        if (shown == isShown) {
+            return
+        }
+        if (shown) {
+            show(streamerMode)
+        } else {
+            hide()
+        }
+    }
+
     /** Adds both windows. Needs the overlay permission. */
     fun show(streamerMode: Boolean) {
         if (isShown) {

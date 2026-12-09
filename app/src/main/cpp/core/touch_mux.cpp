@@ -26,6 +26,8 @@ TouchMux::TouchMux(const TouchDeviceInfo& info, EventSink* sink) : info_(info), 
             contactStyle_[axisIndex(code)] = range.minimum + (range.maximum - range.minimum) / 6;
         }
     }
+    // The extra finger's ids start somewhere a driver could plausibly have started them, not at one.
+    randomiseIdOrigin();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -99,6 +101,20 @@ int32_t TouchMux::nextFreeOutputId(int32_t avoid) {
         }
     }
     return lastPickedId_;
+}
+
+/**
+ * Gives the extra finger an id that looks like one the kernel handed out.
+ *
+ * A touchscreen numbers its fingers itself, and the numbers are arbitrary: a driver may give the first finger 3, the
+ * next 17, the next 0. A program that numbered them 0, 1, 2 in order would be the only device on the phone doing so.
+ * The extra finger therefore starts from a random place in the id range and counts up from there.
+ */
+void TouchMux::randomiseIdOrigin() {
+    random_ ^= random_ << 13;
+    random_ ^= random_ >> 17;
+    random_ ^= random_ << 5;
+    lastPickedId_ = static_cast<int32_t>(random_ % 4096u) + 64;   // away from the low ids a driver may use for itself
 }
 
 int TouchMux::activeContactCount() const {
@@ -289,6 +305,37 @@ void TouchMux::aimMove(int32_t x, int32_t y) { submitAim({AimKind::kMove, x, y})
 
 void TouchMux::aimUp() { submitAim({AimKind::kUp, 0, 0}); }
 
+void TouchMux::forgetAimPlace() {
+    aimX_ = 0;
+    aimY_ = 0;
+}
+
+bool TouchMux::nudgeAim() {
+    if (!isAimDown() || humanisation_.positionJitter <= 0) {
+        return false;
+    }
+    // The finger stays where the app put it; only the report wanders, and by at most the jitter the app already allows
+    // a touch-down. A real thumb does exactly this: the contact patch moves, the intent does not.
+    const int slot = aimSlot();
+    const int32_t drift = std::max(1, humanisation_.positionJitter / 2);
+    const int32_t newX = clampToAxis(kAbsMtPositionX, aimX_ + jitter(drift));
+    const int32_t newY = clampToAxis(kAbsMtPositionY, aimY_ + jitter(drift));
+    const Contact& contact = contacts_[slot];
+    bool moved = false;
+    if (contact.values[axisIndex(kAbsMtPositionX)] != newX) {
+        writeAxis(slot, kAbsMtPositionX, newX);
+        moved = true;
+    }
+    if (contact.values[axisIndex(kAbsMtPositionY)] != newY) {
+        writeAxis(slot, kAbsMtPositionY, newY);
+        moved = true;
+    }
+    if (moved) {
+        finishFrame();
+    }
+    return moved;
+}
+
 void TouchMux::submitAim(const AimCommand& command) {
     // A command that is not behind an earlier one goes straight out, unless the real screen's events are in the way.
     if (!inRealFrame_ && !needsResync_) {
@@ -380,8 +427,10 @@ void TouchMux::applyAimDown(int32_t x, int32_t y) {
         writeAxis(slot, kAbsMtToolType, 0);  // a finger
     }
     // A thumb never lands on the exact pixel it was aiming at.
-    writeAxis(slot, kAbsMtPositionX, clampToAxis(kAbsMtPositionX, x + jitter(humanisation_.positionJitter)));
-    writeAxis(slot, kAbsMtPositionY, clampToAxis(kAbsMtPositionY, y + jitter(humanisation_.positionJitter)));
+    aimX_ = clampToAxis(kAbsMtPositionX, x + jitter(humanisation_.positionJitter));
+    aimY_ = clampToAxis(kAbsMtPositionY, y + jitter(humanisation_.positionJitter));
+    writeAxis(slot, kAbsMtPositionX, aimX_);
+    writeAxis(slot, kAbsMtPositionY, aimY_);
     finishFrame();
 }
 
@@ -397,6 +446,8 @@ void TouchMux::applyAimMove(int32_t x, int32_t y) {
     const int32_t drift = humanisation_.positionJitter > 0 ? std::max(1, humanisation_.positionJitter / 2) : 0;
     const int32_t newX = clampToAxis(kAbsMtPositionX, x + jitter(drift));
     const int32_t newY = clampToAxis(kAbsMtPositionY, y + jitter(drift));
+    aimX_ = newX;
+    aimY_ = newY;
     bool moved = false;
     if (contact.values[axisIndex(kAbsMtPositionX)] != newX) {
         writeAxis(slot, kAbsMtPositionX, newX);

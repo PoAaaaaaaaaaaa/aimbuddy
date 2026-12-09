@@ -369,3 +369,36 @@ TEST(what_was_learned_about_the_camera_is_kept_and_kept_in_range) {
     CHECK_NEAR(wild.learnedGainY, 0.15, 1e-6);
     CHECK_NEAR(wild.learnedConfidence, 1.0, 1e-6);
 }
+
+TEST(the_volume_key_switch_and_human_aim_are_kept_and_kept_in_range) {
+    // The two things this release adds: the volume keys that show and hide the floating window, and the hand that does
+    // the aiming. Both are saved, because both are preferences of the player rather than properties of a run.
+    Settings original;
+    original.overlayVolumeSwitch = false;
+    original.overlayVolumeEdge = 1;
+    original.humanAim = false;
+    original.humanAimAmount = 0.35f;
+    const Settings loaded = SettingsStore::parse(SettingsStore::serialize(original));
+    CHECK(!loaded.overlayVolumeSwitch);
+    CHECK(loaded.overlayVolumeEdge == 1);
+    CHECK(!loaded.humanAim);
+    CHECK_NEAR(loaded.humanAimAmount, 0.35, 1e-6);
+
+    // A fresh install starts with the keys on, acting on the press, and a hand at 60%.
+    const Settings fresh;
+    CHECK(fresh.overlayVolumeSwitch);
+    CHECK(fresh.overlayVolumeEdge == 0);
+    CHECK(fresh.humanAim);
+    CHECK_NEAR(fresh.humanAimAmount, 0.6, 1e-6);
+
+    // Values from a file that has gone wrong are brought into range rather than refused.
+    const Settings wild = SettingsStore::parse("overlayVolumeEdge=9\nhumanAimAmount=4\n");
+    CHECK(wild.overlayVolumeEdge == 1);
+    CHECK_NEAR(wild.humanAimAmount, 1.0, 1e-6);
+    CHECK_NEAR(SettingsStore::parse("humanAimAmount=nan\n").humanAimAmount, 0.6, 1e-6);
+    // A file from before these existed gets the defaults, not zeroes: a player upgrading keeps the keys working.
+    const Settings old = SettingsStore::parse("aimStrength=0.9\n");
+    CHECK(old.overlayVolumeSwitch);
+    CHECK(old.humanAim);
+    CHECK_NEAR(old.humanAimAmount, 0.6, 1e-6);
+}

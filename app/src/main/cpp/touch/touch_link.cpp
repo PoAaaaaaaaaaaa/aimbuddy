@@ -222,6 +222,11 @@ void TouchLink::ping() {
     sendLocked(makeRequest(Request::kPing));
 }
 
+void TouchLink::keys(bool listen, int edge) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sendLocked(makeKeysRequest(listen, edge));
+}
+
 void TouchLink::pollReports() {
     std::lock_guard<std::mutex> lock(mutex_);
     while (fd_ >= 0) {
@@ -256,6 +261,9 @@ void TouchLink::handleReport(const ReportPacket& report) {
         player_.activity.leftPxS = static_cast<float>(std::max(report.b, 0));
         player_.activity.rightPxS = static_cast<float>(std::max(report.c, 0));
         player_.atNs = steadyNowNs();
+    } else if (report.type == static_cast<uint8_t>(Report::kOverlay)) {
+        overlayShown_.store(report.a != 0, std::memory_order_release);
+        overlayKnown_.store(true, std::memory_order_release);
     }
 }
 

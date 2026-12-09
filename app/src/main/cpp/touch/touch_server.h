@@ -9,6 +9,7 @@
 #include "core/screen_mapping.h"
 #include "core/touch_protocol.h"
 #include "evdev_device.h"
+#include "key_gesture.h"
 
 namespace aimbuddy::touch {
 
@@ -148,6 +149,18 @@ private:
     bool volumeUpHeld_ = false;
     bool volumeDownHeld_ = false;
     int64_t keysHeldSinceNs_ = 0;
+
+    // The volume keys that show and hide the floating window. They are configured by the app (see
+    // protocol::Request::kKeys) and read from the same key devices the escape uses, so they work while the game is in
+    // front. The overlay's state is kept here and repeated in every report, so a lost message corrects itself.
+    void handleVolumeKey(uint16_t code, bool down);
+    void sendOverlay(bool shown);
+    KeyGesture gesture_;
+    bool overlayShown_ = true;
+
+    /// When the app last gave the extra finger a position, so a finger that is not moving can still be reported
+    /// drifting the way a thumb on glass is (see TouchMux::nudgeAim).
+    int64_t lastAimCommandNs_ = 0;
 };
 
 }  // namespace aimbuddy::touch
