@@ -833,11 +833,19 @@ void DetectionPipeline::finishBatch(DetectionBatch& batch) {
     tracker_.update(batch.detections, batch.count, batch.captureNs, &batch.scanned, arrivedNs);
     const int64_t trackedNs = steadyNowNs();
     batch.trackingMs = milliseconds(trackedNs - arrivedNs);
+    // Numbered here, before anything is told about it, so the number the aim loop is woken with is the number of the
+    // picture the tracker already holds. It starts at one, because zero is what a loop that has seen nothing has.
+    batch.sequence = sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
     if (observer_) {
         observer_(batch);
     }
     const int64_t finishedNs = steadyNowNs();
     batch.observerMs = milliseconds(finishedNs - trackedNs);
+    // The aim loop is woken last, once the tracker and the observer have been served: what it will read is then the
+    // newest state, not a state that is still being written.
+    if (frameSink_) {
+        frameSink_(batch.sequence, finishedNs);
+    }
     recordStats(batch, finishedNs);
 }
 

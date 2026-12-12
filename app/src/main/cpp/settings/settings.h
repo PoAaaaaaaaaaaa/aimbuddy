@@ -82,9 +82,19 @@ struct Settings {
     int aimZone = 0;                      ///< Part of a target to steer towards: 0 head, 1 chest, 2 centre.
     float aimStrength = 0.6f;             ///< 0 to 1: how quickly the aim closes on a target.
     float aimFovRadius = 220.0f;          ///< Targets further than this from the crosshair are left alone.
-    int aimPriority = 0;                  ///< Which target to prefer: 0 closest to the crosshair, 1 biggest, 2 most certain.
     int aimAfterLanding = 0;              ///< Once on a target: 0 keep following it, 1 one correction and then leave it to the player.
-    int aimSwitching = 1;                 ///< How readily the lock moves to another target: 0 sticky, 1 balanced, 2 quick.
+    /**
+     * How readily the lock moves to another target.
+     *
+     * No longer a player setting. Which of two enemies to take is decided from how far each is from the crosshair, how
+     * sure the detector is, how many times each has been seen and how large each is on screen — none of which the
+     * player can see, so a choice between presets only let them pick the wrong one for the case in front of them. The
+     * controller works the policy out from the two candidates themselves (see switchPolicyFor).
+     *
+     * The value is still read and written, and still means what it always did, so an old settings file loads and a
+     * build that pins the old behaviour can say so.
+     */
+    int aimSwitching = 1;                 ///< Pinned switching policy: 0 sticky, 1 balanced, 2 quick. Not offered in the UI.
     bool autoCalibrate = true;            ///< Measure how the game answers the assist finger instead of trusting the two numbers below.
     float sceneGain = 1.5f;               ///< How far the scene slides per pixel the assist finger moves (the guess used until measured).
     float actuationDelayMs = 50.0f;       ///< How long the game takes to react to the finger (the guess used until measured).

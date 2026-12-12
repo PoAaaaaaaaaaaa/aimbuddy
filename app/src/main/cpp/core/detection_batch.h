@@ -17,6 +17,14 @@ struct DetectionBatch {
     int count = 0;
     ScanRegion scanned;          ///< The part of the screen the detector examined.
     int64_t captureNs = 0;       ///< When the frame was on screen (steady clock).
+    /**
+     * Which result this is, counting from the start of the run.
+     *
+     * The aim loop is woken by every finished result and must act on each one exactly once, so it needs to tell a new
+     * result from the same one announced twice. A number is the only way: two results of one picture are not
+     * distinguishable by their contents, and a timestamp would make two results of the same frame look new.
+     */
+    uint32_t sequence = 0;
     float inferenceMs = 0.0f;    ///< Runtime inference, including its input/output handoff, not preprocessing.
     float captureWaitMs = 0.0f;  ///< Capture timestamp to the start of preprocessing.
     float preprocessMs = 0.0f;

@@ -180,9 +180,12 @@ Result Aim(Settings& s,const Runtime& r) {
     const char* zones[]={L(l,"头部","Head"),L(l,"胸部","Chest"),L(l,"中心","Centre")};out.changed |= menu::Choice(L(l,"目标部位","Aim zone"),&s.aimZone,zones,3);
     out.changed |= menu::Slider(L(l,"辅助强度","Strength"),&s.aimStrength,0,1,"%.2f");
     out.changed |= menu::Slider(L(l,"辅助半径","Assist radius"),&s.aimFovRadius,50,650,"%.0f px");
-    const char* priorities[]={L(l,"距准星最近","Nearest crosshair"),L(l,"目标最大","Largest"),L(l,"置信度最高","Most certain")};out.changed |= menu::Choice(L(l,"目标优先级","Priority"),&s.aimPriority,priorities,3);
-    const char* landing[]={L(l,"持续跟随","Keep following"),L(l,"仅修正一次","One correction")};out.changed |= menu::Choice(L(l,"到达目标后","After landing"),&s.aimAfterLanding,landing,2);
-    const char* switching[]={L(l,"粘性","Sticky"),L(l,"均衡","Balanced"),L(l,"快速","Quick")};out.changed |= menu::Choice(L(l,"切换策略","Switching"),&s.aimSwitching,switching,3);menu::EndCard();
+    // Which target to take is not offered as a choice any more: the controller decides it from what it can measure and
+    // the player cannot see (see switchPolicyFor). The line below says so rather than leaving the player wondering
+    // where the option went.
+    Metric(L(l,"目标选择","Target pick"),L(l,"自动：距离、可信度、确认次数、目标大小","Automatic: distance, certainty, sightings, size"));
+    menu::Footnote(L(l,"目标选择已内置最优策略，不再提供手动选项。","Target selection is built in; there is no manual choice."));
+    const char* landing[]={L(l,"持续跟随","Keep following"),L(l,"仅修正一次","One correction")};out.changed |= menu::Choice(L(l,"到达目标后","After landing"),&s.aimAfterLanding,landing,2);menu::EndCard();
     menu::BeginCard();CardTitle(L(l,"控制器调节","Controller tuning"));
     out.changed |= Toggle(L(l,"自动调节控制器","Automatic PID tuning"),&s.aimAutoTune);
     ImGui::BeginDisabled(s.aimAutoTune);

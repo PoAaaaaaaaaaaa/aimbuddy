@@ -76,29 +76,29 @@ object BundledModels {
      */
     val all: List<BundledModel> = listOf(
         BundledModel(
-            id = "valorant-v13",
-            title = "Valorant V13 (yolo26s 12k)",
-            description = "yolo26s trained on 12000 auto-labelled Valorant frames at 384 px, w16a16 quantized. Class 0 is an enemy to track; classes 1-3 (enemy head, crosshair, teammate) are ignored. Runs on the Hexagon NPU through ONNX Runtime + QNN at about 2.4 ms a frame, and falls back to the CPU when the phone has no QAIRT beside the app.",
+            id = "valorant-v14",
+            title = "Valorant V14 (yolo26s 12k x640)",
+            description = "yolo26s trained at 640 px on 12000 Valorant frames relabelled by yolo26x, then exported at 384 px and w16a16 quantized. Class 0 is an enemy to track; classes 1-3 (enemy head, crosshair, teammate) are ignored. Runs on the Hexagon NPU through ONNX Runtime + QNN at about 2.3 ms a frame, and falls back to the CPU when the phone has no QAIRT beside the app.",
             author = "PoA",
-            version = 13,
+            version = 14,
             inputSize = 384,
             roles = listOf("body", "ignore", "ignore", "ignore"),
             files = listOf(
-                BundledFile("models/valorant-v13/model.onnx", "model.onnx", 19089527L,
-                    "b7c1945effadefb3ae32c563b1647acfa0264cdec09d6b1702ad9228429ad247"),
-                BundledFile("models/valorant-v13/model.json", "model.json", 490L,
-                    "f43362edc4fc56422176a20ef7f3da74d1379fd5d106b96a0e81a689090af0e7"),
+                BundledFile("models/valorant-v14/model.onnx", "model.onnx", 19089526L,
+                    "5a71948f816a18e1cf3f8ffcf8edef0c8aafe61ec40ec84f518fe0ffece38e23"),
+                BundledFile("models/valorant-v14/model.json", "model.json", 531L,
+                    "bca50aaefaf6fb907d8b3d93e4a3ffc3aaa7a8570f631ed72546234d2cdc95b7"),
             ),
         ),
     )
 
     /**
      * Ids of models earlier builds carried. Their folders are deleted on the first start after the upgrade: a model
-     * that is no longer shipped would otherwise sit in `files/models` for ever, listed and selectable.
+     * that is no longer shipped would otherwise sit in `models` for ever, listed and selectable.
      */
     private val retired: List<String> = listOf(
         "robot-range-384", "robot-range-v2", "robot-range-v4", "robot-range-v5", "robot-range-v6",
-        "robot-range-v7", "robot-range-v10", "robot-range-v11", "valorant-v12",
+        "robot-range-v7", "robot-range-v10", "robot-range-v11", "valorant-v12", "valorant-v13",
     )
 
     private const val PREFS_NAME = "aimbuddy_bundled"

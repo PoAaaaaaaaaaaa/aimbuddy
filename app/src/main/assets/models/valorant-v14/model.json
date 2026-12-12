@@ -1,0 +1,8 @@
+{
+  "title": "Valorant V14 (yolo26s 12k x640)",
+  "description": "yolo26s trained at 640 px on 12000 Valorant frames relabelled by yolo26x, then exported at 384 px and w16a16 quantized. Class 0 is an enemy to track; classes 1-3 (enemy head, crosshair, teammate) are ignored. Runs on the Hexagon NPU through ONNX Runtime + QNN at about 2.3 ms a frame, and falls back to the CPU when the phone has no QAIRT beside the app.",
+  "author": "PoA",
+  "version": 14,
+  "roles": ["body", "ignore", "ignore", "ignore"],
+  "inputSize": 384
+}

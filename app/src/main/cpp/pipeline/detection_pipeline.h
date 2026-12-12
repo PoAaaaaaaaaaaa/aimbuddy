@@ -51,6 +51,16 @@ public:
     /// Called on the pipeline thread after every detection; must return quickly.
     using BatchObserver = std::function<void(const DetectionBatch&)>;
 
+    /**
+     * Called on the pipeline thread the moment a result is finished and in the tracker, with its sequence number.
+     *
+     * This is what makes the aim frame-synchronous: instead of finding the new picture at the next 8 ms tick of its
+     * own clock, the aim loop is woken by it and acts on it at once. It is a separate callback from the observer
+     * because the two are asked for different things — the observer is told what was detected, this is told that
+     * something is ready — and the aim loop needs an answer even for a frame that found nothing.
+     */
+    using FrameSink = std::function<void(uint32_t sequence, int64_t readyNs)>;
+
     /// Measurements of the running pipeline, smoothed over the last second or so.
     struct Stats {
         float inferenceMs = 0.0f;           ///< Runtime inference only, including runtime input/output handoff.
@@ -149,6 +159,12 @@ public:
 
     /// Sets the observer. Must be called while stopped.
     void setObserver(BatchObserver observer) { observer_ = std::move(observer); }
+
+    /// Sets where finished results are announced for the aim loop. Must be called while stopped.
+    void setFrameSink(FrameSink sink) { frameSink_ = std::move(sink); }
+
+    /// How many results have been finished in this run. Read from another thread.
+    uint32_t lastSequence() const { return sequence_.load(std::memory_order_relaxed); }
 
     /// Sets where the camera's movement between frames is recorded. Must be called while stopped.
     void setCameraMotion(CameraMotion* motion) { cameraMotion_ = motion; }
@@ -261,6 +277,8 @@ private:
     RoiRect pictureRoi_;
     CaptureGeometry pictureGeometry_;
     BatchObserver observer_;
+    FrameSink frameSink_;
+    std::atomic<uint32_t> sequence_{0};   ///< Results finished in this run; see DetectionBatch::sequence.
     CameraMotion* cameraMotion_ = nullptr;
     std::mutex motionMutex_;              ///< Guards everything about reading the picture's slide: it runs on the capture thread, the log line on the pipeline's.
     GlobalMotionEstimator sceneMotion_;   ///< Reads how the picture slid between frames.

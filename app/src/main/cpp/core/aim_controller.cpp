@@ -69,6 +69,25 @@ constexpr float kFeedForwardFullSnr = 2.5f;
  */
 constexpr int kMinHitsForFeedForward = 4;
 
+/// How many sightings make a target count as real rather than as a suspicion, for the cost of taking it up.
+constexpr int kProvenHits = 4;
+/// How much of the distance an unproven target costs extra, at most: a box seen once costs 90% more than the same box
+/// seen four times. Enough to lose to a proven rival one and a half times as far away, not enough to lose to one twice
+/// as far.
+constexpr float kUnprovenCost = 0.9f;
+/// How much of the distance doubt about the detection costs, at most: a 0.35-confidence box costs 45% more than a 0.9
+/// one at the same place.
+constexpr float kUnsureCost = 0.75f;
+/**
+ * How much of the distance a target's smallness costs, at most, and the height at which it stops counting as small.
+ *
+ * 140 px is a figure most of the way across a street. Below it the box is a fraction of the size of the screen's own
+ * head marker, the aim's dead zone is a real share of the body, and a flick towards it is much less likely to end on
+ * it — so the same pixel distance means less than it does on a body filling a third of the screen.
+ */
+constexpr float kSmallCost = 0.5f;
+constexpr float kComfortHeightPx = 140.0f;
+
 /// Size of the dead zone around a clearly moving target, as a fraction of the resting dead zone.
 constexpr float kMovingDeadzoneShare = 0.3f;
 
@@ -207,15 +226,32 @@ bool clearlyBetter(float rival, float current, float ratio) {
     return current >= 0.0f ? rival < current * ratio : rival < current / ratio;
 }
 
-/// The number that ranks a target for the chosen priority; lower is better.
-float priorityMetric(int priority, const TrackView& view, float distanceToCrosshair) {
-    if (priority == 1) {
-        return -view.height;  // the biggest on screen, so usually the closest to the player
-    }
-    if (priority == 2) {
-        return -view.score;  // the one the detector is surest about
-    }
-    return distanceToCrosshair;
+/**
+ * The number that ranks a target: what it would cost the crosshair to be on it, lower is better.
+ *
+ * It is not simply the distance any more. Three things were measured to matter, and each is counted as a share of that
+ * distance rather than as a bonus that could outweigh it, so a target that is twice as far is never preferred however
+ * sure the detector is of it:
+ *
+ *  - **How sure the detector is.** A box at 0.35 confidence is an uncertain thing to spend a flick on, and one at 0.9
+ *    is not; the doubt costs up to `kUnsureCost` of the distance.
+ *  - **How proven it is.** A box seen once may be nothing — a flash of scenery, a shadow — and taking the lock off a
+ *    real enemy to chase it is the worst thing this can do. A target pays for every sighting it has not yet had, up to
+ *    `kUnprovenCost`, and is free of that once it has been matched `kProvenHits` times.
+ *  - **How small it is on the screen.** A distant body is a handful of pixels of head, so the same pixel error there
+ *    means a different thing than it does on a body filling a third of the screen: a flick towards it is less likely to
+ *    end on it, and the aim's own dead zone is a larger share of it. The penalty is the missing height as a share of
+ *    `kComfortHeightPx`, times `kSmallCost`.
+ *
+ * A target being followed already is not given a bonus here: staying with it is what the switching rule is for (see
+ * keepOrSwitchLock), and putting stickiness in two places would make it impossible to say which of them decided.
+ */
+float targetCost(const TrackView& view, float distanceToCrosshair) {
+    const float sure = std::clamp(view.score, 0.0f, 1.0f);
+    const float proven = std::clamp(static_cast<float>(view.hits) / static_cast<float>(kProvenHits), 0.0f, 1.0f);
+    const float small = std::clamp((kComfortHeightPx - view.height) / kComfortHeightPx, 0.0f, 1.0f);
+    const float penalty = 1.0f + kUnsureCost * (1.0f - sure) + kUnprovenCost * (1.0f - proven) + kSmallCost * small;
+    return std::max(distanceToCrosshair, 1.0f) * penalty;
 }
 
 /**
@@ -235,6 +271,8 @@ float movingShareOf(const TrackView& view) {
 }  // namespace
 
 void AimSettings::setSwitching(Switching switching) {
+    // Pinning a preset is a deliberate act: it says what the policy is instead of having it derived.
+    autoSwitch = false;
     switch (switching) {
         case Switching::kSticky:
             switchRatio = 0.55f;
@@ -249,6 +287,61 @@ void AimSettings::setSwitching(Switching switching) {
             switchHoldSeconds = 0.15f;
             break;
     }
+}
+
+/**
+ * How readily the lock should move from the target being followed to a rival, worked out from the two themselves.
+ *
+ * The old choice between "sticky", "balanced" and "quick" was a choice about a game the player was not describing. What
+ * actually decides whether changing targets is right is not a taste but four facts, and each of them is visible to the
+ * controller whether or not it is visible to the player:
+ *
+ *  - **How much closer the rival is.** A rival a little closer is not worth leaving a target for: the finger has to
+ *    travel to it, and travelling costs more than the few pixels gained. The ratio asked for is therefore not a
+ *    constant: it is at its loosest when the rival is much closer, and at its strictest when the two are nearly equal.
+ *  - **Whether the rival is worth taking at all.** Something seen twice is a suspicion. Taking the lock off a real
+ *    enemy to chase a suspicion is the worst outcome this can produce, so a rival that is not yet proven has to be
+ *    clearly better before it is even considered.
+ *  - **How well the target being followed is known.** A target seen ten times, moving, is a person. A target seen
+ *    three times, still, might be a flash of scenery. The better the target, the more a rival must beat it.
+ *  - **How close the aim already is.** Halfway through a correction the crosshair is on its way somewhere, and
+ *    changing the destination mid-flick leaves the finger overshooting both. Near the target, changing is cheap; in the
+ *    middle of a flick, it is not.
+ *
+ * The result is a ratio (how much closer the rival must be) and a hold (how long it must stay so). Both are then used
+ * exactly the way the presets' numbers were, so the rest of the controller is untouched.
+ */
+struct SwitchPolicy {
+    float ratio = 0.7f;
+    float holdSeconds = 0.15f;
+};
+
+SwitchPolicy switchPolicyFor(const TrackView& current, float currentMetric, const TrackView& rival, float rivalMetric,
+                             float crosshairErrorPx) {
+    // How much better the rival is, as a fraction of the current target's cost: 0.3 means "a third cheaper".
+    const float gain = currentMetric > 1e-3f ? std::clamp((currentMetric - rivalMetric) / currentMetric, 0.0f, 1.0f) : 1.0f;
+    SwitchPolicy policy;
+    // A rival that is barely cheaper has to be very clearly proven and well placed; one that is half the cost is taken
+    // as soon as it has been seen to stay there. The two ends are 0.85 and 0.55, which is the range the presets spanned.
+    policy.ratio = lerp(0.85f, 0.55f, std::clamp(gain / 0.35f, 0.0f, 1.0f));
+
+    // An unproven rival is a suspicion: require it to be a great deal cheaper before the lock moves at all.
+    const float proven = std::clamp(static_cast<float>(rival.hits) / static_cast<float>(kProvenHits), 0.0f, 1.0f);
+    policy.ratio -= 0.15f * (1.0f - proven);
+    // And a target that is itself only a suspicion is cheap to leave: the rival is not being measured against a person.
+    const float currentProven = std::clamp(static_cast<float>(current.hits) / static_cast<float>(kProvenHits), 0.0f, 1.0f);
+    policy.ratio += 0.10f * (1.0f - currentProven);
+
+    // The hold keeps the lock from flicking between two enemies standing near each other: it is longest when the rival
+    // is only a little cheaper, and shortest when it is decisively so.
+    policy.holdSeconds = lerp(0.24f, 0.06f, std::clamp(gain / 0.35f, 0.0f, 1.0f));
+    // A crosshair still on its way is not free to change destination: wait longer before doing it.
+    const float settled = std::clamp(1.0f - crosshairErrorPx / std::max(crosshairErrorPx + 1.0f, 200.0f), 0.0f, 1.0f);
+    policy.holdSeconds += 0.10f * settled;
+
+    policy.ratio = std::clamp(policy.ratio, 0.45f, 0.95f);
+    policy.holdSeconds = std::clamp(policy.holdSeconds, 0.05f, 0.40f);
+    return policy;
 }
 
 AimController::AimController(const AimSettings& settings, CameraMotion* motion)
@@ -524,7 +617,10 @@ void AimController::rankTargets(const TrackView* views, int count, const ModelPr
         if (distance > reach) {
             continue;
         }
-        const float metric = priorityMetric(settings_.priority, view, distance);
+        // One number decides, and there is no setting for it: what it would cost the crosshair to be on this box. Three
+        // qualities that matter are counted in it as shares of the distance, so nothing the detector is unsure of, has
+        // seen once, or has drawn very small can outweigh a target that is simply closer.
+        const float metric = targetCost(view, distance);
         if (view.phase == TrackPhase::kTracked && (best->index < 0 || metric < best->metric)) {
             *best = {i, metric};
         }
@@ -713,10 +809,21 @@ void AimController::giveUpOn(int64_t nowNs, const TrackView& seen) {
 int AimController::keepOrSwitchLock(int64_t nowNs, const TrackView* views, const Candidate& best,
                                     const Candidate& locked) {
     lostSinceNs_ = 0;
+    // How ready the lock is to move is not a taste but a reading of the two candidates (see switchPolicyFor). The two
+    // numbers stay settable so that a test of the old behaviour can pin them, which is what setSwitching() does.
+    SwitchPolicy policy{settings_.switchRatio, settings_.switchHoldSeconds};
+    if (settings_.autoSwitch && best.index >= 0 && best.index != locked.index) {
+        const TrackView& current = views[locked.index];
+        // How far the crosshair still is from the target it is following: the aim point, not the box centre, because
+        // that is what the finger is being asked to reach.
+        const AimPoint point = chooseAimPoint(current, nullptr, settings_.zone);
+        const float crosshairPx = std::hypot(point.x - crosshairX_, point.y - crosshairY_);
+        policy = switchPolicyFor(current, locked.metric, views[best.index], best.metric, crosshairPx);
+    }
     // Keep the lock unless a rival has been clearly better for a while, so the assist does not
     // flick between two enemies standing near each other.
     const bool rivalAhead = best.index >= 0 && best.index != locked.index &&
-                            clearlyBetter(best.metric, locked.metric, settings_.switchRatio);
+                            clearlyBetter(best.metric, locked.metric, policy.ratio);
     if (!rivalAhead) {
         rivalId_ = -1;
         return locked.index;
@@ -727,7 +834,7 @@ int AimController::keepOrSwitchLock(int64_t nowNs, const TrackView* views, const
         rivalSinceNs_ = nowNs;
         return locked.index;
     }
-    if (nsToSeconds(nowNs - rivalSinceNs_) >= settings_.switchHoldSeconds) {
+    if (nsToSeconds(nowNs - rivalSinceNs_) >= policy.holdSeconds) {
         lockedId_.store(rivalId, std::memory_order_relaxed);
         rivalId_ = -1;
         // whether the crosshair landed on the old target says nothing of the new one, nor of the old one if the lock
@@ -791,7 +898,7 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
     // A new target restarts the hand: it has not seen this one yet, so it does not reach for it at once.
     if (nowViews_[chosen].id != humanTargetId_) {
         humanTargetId_ = nowViews_[chosen].id;
-        humanAim_.beginTarget(nowNs);
+        humanAim_.beginTarget(nowNs, nowViews_[chosen].height);
         if (humanAim_.enabled()) {
             ++telemetry_.humanReactions;
         }

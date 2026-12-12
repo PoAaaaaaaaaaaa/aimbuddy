@@ -36,11 +36,27 @@ struct AimSettings {
     AimZone zone = AimZone::kHead;      ///< Which part of a target to steer towards.
     float strength = 0.6f;              ///< 0 to 1: how quickly the aim closes on a target.
     float fovRadiusPx = 220.0f;         ///< Targets further than this from the crosshair are left alone.
-    int priority = 0;                   ///< Which target to prefer: 0 closest to the crosshair, 1 biggest, 2 most certain.
     float yieldWhileLooking = 0.4f;     ///< Fraction of the assist kept while the player is steering themselves (at full steering).
     AfterLanding afterLanding = AfterLanding::kKeepFollowing;
 
-    /// Sets how readily the lock moves to another target: the two numbers above, for a player's choice.
+    /**
+     * How readily the lock moves to another target.
+     *
+     * There is no player setting for this any more, and there should not be: which of two enemies to take is decided
+     * from quantities the player cannot see — how far each is from the crosshair, how sure the detector is of it, how
+     * many times it has been seen, how large it is on screen. Left to a choice between "sticky", "balanced" and
+     * "quick", a player picks one and lives with the cases where it was the wrong one, and cannot tell that a rival
+     * was passed over because of the preset rather than because of the game.
+     *
+     * `autoSwitch` therefore works the policy out from the two candidates themselves (see switchPolicyFor). The two
+     * numbers below stay — and still work exactly as they did when set — so that a test, or a build pinning the old
+     * behaviour, can say what the policy is instead of having it derived.
+     */
+    bool autoSwitch = true;
+    float switchRatio = 0.7f;           ///< A rival must be this much closer to take over the lock...
+    float switchHoldSeconds = 0.15f;    ///< ...for this long. (Set both together with setSwitching.)
+
+    /// Sets how readily the lock moves to another target, and turns the derived policy off so this is what is used.
     void setSwitching(Switching switching);
 
     // --- Where the assist's finger rests ---
@@ -62,8 +78,6 @@ struct AimSettings {
      */
     float deadzoneHeightShare = 0.03f;
     float lockLossSeconds = 0.15f;      ///< Remember a missing identity, finger still, for this long; an observed rival takes over at once.
-    float switchRatio = 0.7f;           ///< A rival must be this much closer to take over the lock...
-    float switchHoldSeconds = 0.15f;    ///< ...for this long. (Set both together with setSwitching.)
 
     // --- The controller's own tuning ---
     /**

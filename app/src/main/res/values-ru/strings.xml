@@ -161,6 +161,9 @@
     <string name="s_nearest">У прицела</string>
     <string name="s_largest">Крупная</string>
     <string name="s_certain">Надёжная</string>
+    <string name="s_target_pick">Встроенный выбор цели</string>
+    <string name="s_target_pick_hint">Лучшая цель выбирается сама: по расстоянию, уверенности детектора, числу подтверждений и размеру.</string>
+    <string name="s_target_pick_auto">Автоматически</string>
     <string name="s_after_landing">После наведения</string>
     <string name="s_keep_following">Следить</string>
     <string name="s_one_correction">Один раз</string>
@@ -168,7 +171,7 @@
     <string name="s_sticky">Держать</string>
     <string name="s_balanced">Баланс</string>
     <string name="s_quick">Быстро</string>
-    <string name="s_aim_footer">«Один раз» поднимает палец, как только прицел на цели, и оставляет наведение вам до следующей цели. «Держать» дольше удерживает цель, прежде чем перейти к более близкой; «Быстро» переходит сразу.</string>
+    <string name="s_aim_footer">«Один раз» поднимает палец, как только прицел на цели, и оставляет наведение вам до следующей цели. Сама цель выбирается приложением: расстояние, уверенность, подтверждения и размер сводятся в одну оценку, поэтому неуверенный прямоугольник никогда не перевесит просто более близкого противника.</string>
     <string name="s_human_aim">Прицеливание как рукой</string>
     <string name="s_human_aim_hint">Реагирует с задержкой, слегка проскакивает, движется неравномерно и иногда замирает.</string>
     <string name="s_human_amount">Насколько по-человечески</string>

@@ -62,21 +62,38 @@ public:
     /// Forgets the reaction, the pause and the wander, for a fresh run or a screen that turned.
     void reset() { rest(); }
 
-    /**
+/**
      * A new target is being followed at `nowNs`: the hand has not seen it yet, so it does nothing for a moment.
      * Called at every lock change, including the first one after the assist is switched on.
+     *
+     * `bodyHeightPx` is the target's size on screen where it is being taken up. It scales the reaction, because a hand
+     * does not read a box forty pixels tall as quickly as one filling a third of the screen: a small, distant target
+     * has to be picked out of the scenery before anything can be done about it, and that costs a little longer. The
+     * difference is small and one-sided — a distant target is never reacted to sooner — so the reaction can never be
+     * shorter than a hand's, only longer.
      */
-    void beginTarget(int64_t nowNs) {
+    void beginTarget(int64_t nowNs, float bodyHeightPx = 0.0f) {
         if (!enabled()) {
             return;
         }
         // Human visual reaction time is 180 to 250 ms for an unexpected event, and nearer 120 ms for one that is
         // watched for. The amount scales it, because a player who asks for a gentle assist should get a gentle one.
-        const float reactionS = kMinReactionS + (kMaxReactionS - kMinReactionS) * amount_ * randomUnit();
+        //
+        // The size of the target on screen is the one thing that reliably changes how long a person needs to find it:
+        // searching for a figure the size of a thumbnail among scenery is a different task from seeing someone who
+        // fills a quarter of the view. The share is capped so that a very distant target is still reached for.
+        const float smallness = bodyHeightPx > 0.0f
+                                    ? std::clamp((kComfortBodyPx - bodyHeightPx) / kComfortBodyPx, 0.0f, 1.0f)
+                                    : 0.0f;
+        const float reactionBase = kMinReactionS + (kMaxReactionS - kMinReactionS) * amount_ * randomUnit();
+        const float reactionS = reactionBase * (1.0f + kSmallTargetReactionShare * smallness * amount_);
         reactionUntilNs_ = nowNs + static_cast<int64_t>(reactionS * 1e9f);
         rampStartNs_ = reactionUntilNs_;
         rampS_ = kMinRampS + (kMaxRampS - kMinRampS) * amount_;
-        overshootS_ = kMinOvershootS + (kMaxOvershootS - kMinOvershootS) * amount_;
+        // A flick at something small is smaller in absolute terms: the hand would otherwise throw the crosshair past a
+        // body a fifth of the screen's height. The share of the body's own size is what matters, so the travel allowed
+        // past one is the overshoot time and the loop's own closing speed, not a fixed number of pixels.
+        overshootS_ = (kMinOvershootS + (kMaxOvershootS - kMinOvershootS) * amount_) * (1.0f - kSmallTargetFlickShare * smallness);
         nextPauseNs_ = nowNs + static_cast<int64_t>((kPauseEveryMinS + kPauseEveryRangeS * randomUnit()) * 1e9f);
         pauseUntilNs_ = 0;
         effort_ = 1.0f;
@@ -200,6 +217,13 @@ private:
     static constexpr float kPauseEveryRangeS = 1.9f;
     static constexpr float kLongestStepS = 0.12f;
 
+    /// A target at least this tall is taken in as quickly as any; below it the reaction grows a little.
+    static constexpr float kComfortBodyPx = 140.0f;
+    /// How much longer the reaction may be, at most, for a target far off, as a share of the base reaction.
+    static constexpr float kSmallTargetReactionShare = 0.45f;
+    /// How much of the flick's overshoot a very small target gives up, at most: a hand does not throw itself as far
+    /// past something it can barely see.
+    static constexpr float kSmallTargetFlickShare = 0.6f;
     bool enabled_ = false;
     float amount_ = 0.0f;
     /// xorshift32: small, fast and identical everywhere, so a test can pin what it does.

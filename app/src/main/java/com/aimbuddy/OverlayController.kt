@@ -17,7 +17,11 @@ import kotlin.math.abs
 
 /**
  * The two windows AimBuddy puts over the game: a full screen one that draws the targets and the
- * menu, and a small floating icon that opens the menu.
+ * menu, and the floating button that opens the menu.
+ *
+ * The button is the player's own picture, opened at the middle of the screen, and it follows the way the phone is held
+ * (see [LeanBubbleView] and [TiltReader]): it turns towards the eye and slides away from the lowered side, which is the
+ * side under the holding hand, so it is not the one thing on the screen that gets hidden by it.
  *
  * The rules that keep the overlay from ever getting in the player's way:
  *  - The full screen window lets every touch through to the game. It only takes touches while the
@@ -47,8 +51,9 @@ class OverlayController(
 
     private var surface: OverlayView? = null
     private var surfaceParams: WindowManager.LayoutParams? = null
-    private var icon: StaticBubbleView? = null
+    private var icon: LeanBubbleView? = null
     private var iconParams: WindowManager.LayoutParams? = null
+    private var tilt: TiltReader? = null
     private val shield = SecureShield(context)
 
     private var streamerMode = false
@@ -63,9 +68,10 @@ class OverlayController(
     private var lastFrameCount = -1L
     private var lastFrameChangeMs = 0L
 
-    // Where the icon sits, kept so it comes back to the same place after streamer mode.
-    private var iconX = ICON_START_X
-    private var iconY = ICON_START_Y
+    // Where the button sits, as the centre of its window in display pixels. Kept so it comes back to the same place after
+    // streamer mode, and so a drag is remembered.
+    private var iconX = -1
+    private var iconY = -1
 
     // Dragging and holding the icon.
     private var downRawX = 0f
@@ -155,6 +161,11 @@ class OverlayController(
         opening = false
         shield.hide()
         removeIcon()
+        // The next time the windows open, the button opens at the middle of the screen again rather than where it was
+        // last left. That is what "it opens where the eye already is" means: a corner it was dragged to in a previous
+        // run is not where the player wants it in this one, and on a phone held in landscape it is under a palm.
+        iconX = -1
+        iconY = -1
         surface?.let {
             runCatching { OverlayNative.showMenu(false) }
             removeQuietly(it, "overlay")
@@ -283,15 +294,21 @@ class OverlayController(
         }
         val params = iconParams ?: return
         val bounds = windowManager.maximumWindowMetrics.bounds
-        val size = params.width
-        iconX = iconX.coerceIn(0, maxOf(0, bounds.width() - size))
-        iconY = iconY.coerceIn(0, maxOf(0, bounds.height() - size))
-        if (iconX != params.x || iconY != params.y) {
-            params.x = iconX
-            params.y = iconY
+        val halfW = params.width / 2
+        val halfH = params.height / 2
+        iconX = iconX.coerceIn(halfW, maxOf(halfW, bounds.width() - halfW))
+        iconY = iconY.coerceIn(halfH, maxOf(halfH, bounds.height() - halfH))
+        val x = iconX - halfW
+        val y = iconY - halfH
+        if (x != params.x || y != params.y) {
+            params.x = x
+            params.y = y
             update(icon, params)
-            OverlayNative.setIconPosition(params.x.toFloat(), params.y.toFloat())
+            OverlayNative.setIconPosition(iconX.toFloat(), iconY.toFloat())
         }
+        // A turn can change how the phone is held with respect to the screen: the placement is worked out again at once
+        // rather than waiting for the next sensor sample, which on a phone without a gyroscope can be a moment.
+        tilt?.let { onTilt(it.rollDegrees, it.pitchDegrees) }
     }
 
     private fun overlayType(): Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -366,28 +383,54 @@ class OverlayController(
     }
 
     private fun addIcon() {
-        val sizePx = (ICON_SIZE_DP * context.resources.displayMetrics.density).toInt()
-        val view = StaticBubbleView(context).apply {
+        val density = context.resources.displayMetrics.density
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        // The window is exactly as large as the picture. A window larger than the picture — room for the turn, say —
+        // would swallow taps meant for the game in its corners, because the system judges a turned window by its
+        // unturned rectangle. The picture is turned inside the window instead, and shrunk to fit while it is (see
+        // LeanBubbleView), so the button occupies exactly the pixels it looks like it occupies.
+        val bubbleHeightPx = (BUBBLE_HEIGHT_DP * density).toInt().coerceAtLeast(1)
+        val aspect = bubbleAspect()
+        val bubbleWidthPx = (bubbleHeightPx * aspect).toInt().coerceAtLeast(1)
+        // The button is round in its proportions here, and it is a thumb's target: neither side is allowed to be smaller
+        // than a thumb.
+        val minimumSidePx = (MIN_BUBBLE_DP * density).toInt()
+        val windowWidthPx = maxOf(bubbleWidthPx, minimumSidePx)
+        val windowHeightPx = maxOf(bubbleHeightPx, minimumSidePx)
+
+        val view = LeanBubbleView(context).apply {
             contentDescription = context.getString(R.string.overlay_button_description)
             // Invisible, not gone, in streamer mode: it still takes touches.
             alpha = if (streamerMode) 0f else 1f
-            // A tap on a stream must not click out loud.
-            isSoundEffectsEnabled = false
         }
+
+        // The middle of the screen, the first time. Where it was left in this run is kept across a hide and a show, and
+        // a previous run's place is forgotten: on a phone held in landscape the corner it used to open in is under a palm.
+        val halfW = windowWidthPx / 2
+        val halfH = windowHeightPx / 2
+        val centreX = if (iconX >= 0) iconX else bounds.width() / 2
+        val centreY = if (iconY >= 0) iconY else bounds.height() / 2
+        iconX = centreX.coerceIn(halfW, maxOf(halfW, bounds.width() - halfW))
+        iconY = centreY.coerceIn(halfH, maxOf(halfH, bounds.height() - halfH))
+
         val params = WindowManager.LayoutParams(
-            sizePx, sizePx, overlayType(),
+            windowWidthPx, windowHeightPx, overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = iconX
-            y = iconY
+            x = iconX - halfW
+            y = iconY - halfH
         }
         view.setOnTouchListener { touched, event -> onIconTouch(touched, event, params) }
         // Touch exploration, switch access and voice control press the button without touches: they come through these two.
-        view.setOnClickListener { toggleMenu() }
+        view.setOnClickListener {
+            // The menu opens beside the button wherever it now is, so the player never opens it out of sight.
+            OverlayNative.setIconPosition((params.x + params.width * 0.5f), (params.y + params.height * 0.5f))
+            toggleMenu()
+        }
         view.setOnLongClickListener {
             onStopRequested()
             true
@@ -395,12 +438,62 @@ class OverlayController(
         windowManager.addView(view, params)
         icon = view
         iconParams = params
-        OverlayNative.setIconPosition(params.x.toFloat(), params.y.toFloat())
+        OverlayNative.setIconPosition(params.x + params.width * 0.5f, params.y + params.height * 0.5f)
+        startTilt()
+    }
+
+    /**
+     * Starts following the way the phone is held, which is what keeps the button out of the holding hand's way.
+     *
+     * The reading is deliberately not required: a phone without an accelerometer, or one whose sensor the system will
+     * not give out, simply leaves the button where it is. Nothing else about the overlay depends on it.
+     */
+    private fun startTilt() {
+        if (tilt != null) {
+            return
+        }
+        val reader = TiltReader(context) { roll, pitch -> onTilt(roll, pitch) }
+        tilt = reader
+        reader.start()
+    }
+
+    /** Moves and turns the button for a roll and a tip of the device. */
+    private fun onTilt(rollDegrees: Float, pitchDegrees: Float) {
+        val view = icon ?: return
+        val params = iconParams ?: return
+        val display = windowManager.maximumWindowMetrics.bounds
+        // The placement decides where the centre goes; where it rests is where the player left it, and never where the
+        // lean last put it — otherwise a button held at an angle would creep across the screen.
+        val pose = BubblePlacement.placementFor(
+            rollDegrees = rollDegrees,
+            pitchDegrees = pitchDegrees,
+            areaWidthPx = display.width().toFloat(),
+            areaHeightPx = display.height().toFloat(),
+            bubbleSizePx = maxOf(params.width, params.height).toFloat(),
+            restX = iconX.toFloat(),
+            restY = iconY.toFloat(),
+        )
+        params.x = (pose.centreX - params.width * 0.5f).toInt()
+        params.y = (pose.centreY - params.height * 0.5f).toInt()
+        update(view, params)
+        // The picture turns inside its window: the window itself stays the size and shape of the picture, so a touch that
+        // lands beside the turned picture reaches the game rather than the button.
+        view.turnTo(pose.rotationDegrees)
+    }
+
+    /** How much wider than tall the picture is. Falls back to a square if it cannot be read. */
+    private fun bubbleAspect(): Float {
+        val drawable = context.getResources().getDrawable(R.drawable.overlay_bubble, context.theme)
+        val width = drawable.intrinsicWidth
+        val height = drawable.intrinsicHeight
+        return if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 1f
     }
 
     /** Takes the icon off the screen, keeping where it was. */
     private fun removeIcon() {
         handler.removeCallbacks(holdToStop)
+        tilt?.stop()
+        tilt = null
         icon?.let { removeQuietly(it, "icon") }
         icon = null
         iconParams = null
@@ -427,10 +520,12 @@ class OverlayController(
                 if (moved) {
                     params.x = startX + dx
                     params.y = startY + dy
-                    iconX = params.x
-                    iconY = params.y
+                    // Where the player drags it to is where it rests; the lean moves it from there, never back to
+                    // where it used to be.
+                    iconX = params.x + params.width / 2
+                    iconY = params.y + params.height / 2
                     update(icon, params)
-                    OverlayNative.setIconPosition(params.x.toFloat(), params.y.toFloat())
+                    OverlayNative.setIconPosition(iconX.toFloat(), iconY.toFloat())
                 }
             }
             MotionEvent.ACTION_UP -> {
@@ -473,9 +568,10 @@ class OverlayController(
         const val DEFAULT_OBSCURING_OPACITY = 0.8f
         const val OPACITY_MARGIN = 0.01f
         const val MIN_PASS_THROUGH_ALPHA = 0.05f
-        const val ICON_SIZE_DP = 44
-        const val ICON_START_X = 40
-        const val ICON_START_Y = 120
+        /** How tall the picture is drawn on the screen, in dp. Big enough to see, small enough not to cover the game. */
+        const val BUBBLE_HEIGHT_DP = 74
+        /** The smallest a thumb's target may be, in dp: the picture is drawn no smaller than this. */
+        const val MIN_BUBBLE_DP = 56
         const val MONITOR_INTERVAL_MS = 100L
         const val STALL_MS = 1500L
         const val SHIELD_RELEASE_DELAY_MS = 60L   // a few frames

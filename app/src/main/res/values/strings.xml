@@ -164,6 +164,9 @@
     <string name="s_nearest">Crosshair</string>
     <string name="s_largest">Biggest</string>
     <string name="s_certain">Certain</string>
+    <string name="s_target_pick">Built-in target pick</string>
+    <string name="s_target_pick_hint">The best target is chosen for you from its distance, how sure the detector is, how often it has been seen, and its size.</string>
+    <string name="s_target_pick_auto">Automatic</string>
     <string name="s_after_landing">Once on target</string>
     <string name="s_keep_following">Keep following</string>
     <string name="s_one_correction">One correction</string>
@@ -171,7 +174,7 @@
     <string name="s_sticky">Sticky</string>
     <string name="s_balanced">Balanced</string>
     <string name="s_quick">Quick</string>
-    <string name="s_aim_footer">One correction lifts the finger once the crosshair is on a target and leaves the aiming to you until the next one. Sticky keeps a target longer before moving to another that is closer; Quick moves at once.</string>
+    <string name="s_aim_footer">One correction lifts the finger once the crosshair is on a target and leaves the aiming to you until the next one. The target itself is picked by the app: distance, certainty, sightings and size, in one number, so a box the detector is unsure of never wins over an enemy that is simply closer.</string>
     <string name="s_human_aim">Aim like a hand</string>
     <string name="s_human_aim_hint">Reacts late, flicks past a little, closes unevenly, pauses now and then.</string>
     <string name="s_human_amount">How human</string>

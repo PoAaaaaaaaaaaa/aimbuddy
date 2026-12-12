@@ -119,9 +119,11 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.aim.zone = static_cast<aimbuddy::AimZone>(settings.aimZone);
     config.aim.strength = settings.aimStrength;
     config.aim.fovRadiusPx = settings.aimFovRadius;
-    config.aim.priority = settings.aimPriority;
     config.aim.afterLanding = static_cast<aimbuddy::AfterLanding>(settings.aimAfterLanding);
-    config.aim.setSwitching(static_cast<aimbuddy::Switching>(settings.aimSwitching));
+    // Which target to take, and how readily the lock moves to another, are worked out by the controller itself from the two
+    // candidates (see targetCost and switchPolicyFor). There is no setting for either, on purpose: the quantities that
+    // decide them — distance, confidence, how often a box has been seen, how large it is on screen — are invisible to the
+    // player, so a choice between presets only let them pick the wrong one for the case in front of them.
     // The controller's own tuning. The integral is what takes out a steady offset — recoil, a target walking at a fixed
     // pace — and the derivative brakes the approach so the loop arrives instead of overshooting. Both are exposed
     // because a game that answers slowly needs less of each than one that answers quickly.
@@ -498,6 +500,8 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     // together, which is why the aim loop reports the lock through a callback instead of reaching for the pipeline.
     g_aimLoop.setLockSink([](int trackId) { g_pipeline.setLockedTrackId(trackId); });
     g_aimLoop.setOverlaySink([](bool openMenu) { callBridge("onOverlayCommand", "(Z)V", true, openMenu); });
+    // Woken by every finished result, so a picture is acted on the moment it exists instead of at the loop's next tick.
+    g_pipeline.setFrameSink([](uint32_t sequence, int64_t readyNs) { g_aimLoop.noteFrame(sequence, readyNs); });
     g_aimLoop.start();
     return JNI_TRUE;
 }
@@ -572,6 +576,8 @@ JNIEXPORT void JNICALL Java_com_aimbuddy_DebugHooks_enableAssist(JNIEnv* /* env 
 JNIEXPORT void JNICALL Java_com_aimbuddy_NativeBridge_stop(JNIEnv* /* env */, jclass /* clazz */) {
     g_aimLoop.stop();
     g_pipeline.stop();
+    // The sink pointed at a loop that is no longer running; a later run wires itself up again in start().
+    g_pipeline.setFrameSink(nullptr);
 }
 
 /**

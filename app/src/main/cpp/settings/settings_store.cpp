@@ -60,7 +60,6 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("aimZone", s.aimZone);
     visit("aimStrength", s.aimStrength);
     visit("aimFovRadius", s.aimFovRadius);
-    visit("aimPriority", s.aimPriority);
     visit("aimAfterLanding", s.aimAfterLanding);
     visit("aimSwitching", s.aimSwitching);
     visit("autoCalibrate", s.autoCalibrate);
@@ -219,7 +218,6 @@ void Settings::clamp() {
     aimZone = std::clamp(aimZone, 0, 2);
     aimStrength = clampTo(aimStrength, 0.0f, 1.0f);
     aimFovRadius = clampTo(aimFovRadius, 50.0f, 650.0f);
-    aimPriority = std::clamp(aimPriority, 0, 2);
     aimAfterLanding = std::clamp(aimAfterLanding, 0, 1);
     aimSwitching = std::clamp(aimSwitching, 0, 2);
     sceneGain = clampTo(sceneGain, 0.1f, 8.0f);

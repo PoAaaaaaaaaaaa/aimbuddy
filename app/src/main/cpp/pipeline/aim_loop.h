@@ -2,6 +2,7 @@
 #define AIMBUDDY_PIPELINE_AIM_LOOP_H
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -10,6 +11,7 @@
 
 #include "../core/aim_controller.h"
 #include "../core/camera_motion.h"
+#include "../core/frame_sync.h"
 #include "../core/keys_config_sync.h"
 #include "../core/look_watch.h"
 #include "../core/model_profile.h"
@@ -85,6 +87,10 @@ public:
         touch::protocol::Reason helperReason = touch::protocol::Reason::kNone;
         bool fingerDown = false;
         int lockedTrack = -1;
+        /// How long the newest picture waited between being ready and being acted on, in milliseconds.
+        float frameLagMs = 0.0f;
+        /// Steps taken in answer to a finished picture rather than to the loop's own clock, since start.
+        uint64_t frameSteps = 0;
     };
 
     AimLoop(Tracker* tracker, const ModelProfile* profile, touch::TouchLink* link, CameraMotion* motion);
@@ -97,6 +103,15 @@ public:
 
     /// Sets where the measured camera response is reported. Call while stopped.
     void setLearnedSink(LearnedSink sink) { learnedSink_ = std::move(sink); }
+
+    /**
+     * Tells the loop that a picture has finished, so it steps on it at once instead of at its next tick.
+     *
+     * Called from the pipeline's thread the moment a result is in the tracker. The loop reads the tracker itself, so
+     * only the number and the time are passed: what to do about the picture is decided on the loop's own thread.
+     * Safe to call from any thread, and does nothing while the loop is not running.
+     */
+    void noteFrame(uint32_t sequence, int64_t readyNs);
 
     /// Tells the loop the display's size in pixels and rotation (0 to 3, as Android numbers them), and the size of the
     /// panel as it was built, which is larger than the display after `wm size`. Thread safe.
@@ -136,8 +151,10 @@ private:
     void refreshConfig(int64_t nowNs);
     void reportLearned(int64_t nowNs);
     void syncDisplayWithHelper();
-    void stepWhileActive(int64_t nowNs);
+    /// One step of the controller at `nowNs`; `answerToFrame` says whether it answers a finished picture.
+    void stepWhileActive(int64_t nowNs, bool answerToFrame);
     void logChanges(touch::protocol::State state);
+    void logFramePacing(int64_t nowNs);
     void standDown(int64_t nowNs);
     void forgetFinger(int64_t nowNs);
     void sendOutput(const AimOutput& output);
@@ -162,9 +179,15 @@ private:
 
     AimController controller_;
     LookWatch lookWatch_;        ///< Tells from the helper's reports whether the player is steering the camera.
+    FrameSync frameSync_;        ///< Tells a new picture from one already acted on, and when to step for it.
     AimLoopConfig config_;
     std::thread thread_;
     std::atomic<bool> running_{false};
+
+    /// Wakes the loop when a picture finishes, so the step is taken at once rather than up to 8 ms later.
+    std::mutex wakeMutex_;
+    std::condition_variable wake_;   ///< Signalled by noteFrame(), waited on by the loop's sleep.
+    std::atomic<uint64_t> frameSteps_{0};
 
     mutable std::mutex displayMutex_;
     Display display_;
@@ -183,6 +206,8 @@ private:
     bool loggedTouching_ = false;                                              ///< ...and about the assist finger...
     int loggedDeadFingers_ = 0;                                                ///< ...and about fingers the game ignored...
     bool loggedSteering_ = false;                                              ///< ...and about the player steering the camera.
+    int loggedFrameLags_ = 0;                                                  ///< Pictures whose lag was counted...
+    int64_t lastFrameLagLogNs_ = 0;                                            ///< ...and when the lag was last written out.
 
     std::atomic<int64_t> displayChangedNs_{0};   ///< When the display last changed shape (steady clock).
     std::atomic<bool> fingerDown_{false};

@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 
 #include "../utils/logger.h"
@@ -43,6 +44,10 @@ constexpr int kThreadNice = -8;
 /// How much steering (0 to 1) the log calls the player steering; it calls them stopped well below that.
 constexpr float kLoggedSteering = 0.5f;
 
+/// How many pictures are timed before the first pacing line, and how often it is written after that.
+constexpr int kFrameLagSamples = 30;
+constexpr int64_t kFrameLagLogNs = 5'000'000'000;
+
 #ifdef AIMBUDDY_DEBUG_HOOKS
 /// Rows reserved for a trace: two minutes of steps.
 constexpr size_t kTraceReserve = 15000;
@@ -80,7 +85,11 @@ void AimLoop::start() {
         return;
     }
     // A new run talks to a helper that has been told nothing yet, whatever the last run's helper knew.
-    keysConfig_.forget();
+    keysConfig_.forget();    // And a new run's first picture is new whatever the pipeline's counter says, so the loop answers it at once.
+    {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        frameSync_.reset();
+    }
     thread_ = std::thread([this] { run(); });
 }
 
@@ -91,6 +100,10 @@ void AimLoop::stop() {
     if (thread_.joinable()) {
         thread_.join();
     }
+    {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        frameSync_.reset();
+    }
 }
 
 AimLoop::Stats AimLoop::stats() const {
@@ -100,7 +113,17 @@ AimLoop::Stats AimLoop::stats() const {
     stats.helperReason = link_->reason();
     stats.fingerDown = fingerDown_.load(std::memory_order_relaxed);
     stats.lockedTrack = lockedTrack_.load(std::memory_order_relaxed);
+    stats.frameLagMs = static_cast<float>(frameSync_.lastLagNs() / 1'000) * 0.001f;
+    stats.frameSteps = frameSteps_.load(std::memory_order_relaxed);
     return stats;
+}
+
+void AimLoop::noteFrame(uint32_t sequence, int64_t readyNs) {
+    {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        frameSync_.noteFrame(sequence, readyNs);
+    }
+    wake_.notify_one();
 }
 
 void AimLoop::run() {
@@ -133,11 +156,25 @@ void AimLoop::run() {
         }
 
         const bool active = config_.enabled && link_->isConnected();
+        bool answeredFrame = false;
         if (active) {
             syncDisplayWithHelper();
-            stepWhileActive(nowNs);
+            // A picture that has just finished is acted on now rather than at the next tick: that is the difference
+            // between the aim being one control period behind the screen and being up to date with it.
+            bool due = false;
+            {
+                std::lock_guard<std::mutex> lock(wakeMutex_);
+                due = frameSync_.due(nowNs);
+            }
+            stepWhileActive(nowNs, due);
+            answeredFrame = due;
         } else {
             standDown(nowNs);
+            std::lock_guard<std::mutex> lock(wakeMutex_);
+            frameSync_.discard();   // nothing to answer while the assist is off; the next run starts afresh
+        }
+        if (answeredFrame) {
+            frameSteps_.fetch_add(1, std::memory_order_relaxed);
         }
 
         // Sleep to the next step on an absolute clock so the rate does not drift; after a long
@@ -147,8 +184,11 @@ void AimLoop::run() {
         if (nextNs < afterNs) {
             nextNs = afterNs;
         }
-        const timespec wake{static_cast<time_t>(nextNs / 1'000'000'000LL), static_cast<long>(nextNs % 1'000'000'000LL)};
-        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr);
+        // The wait ends on the next step's time, or at once if a picture finishes before it. Waking early does not
+        // move `nextNs`, so a frame that arrives in between is answered without shifting the regular cadence.
+        std::unique_lock<std::mutex> lock(wakeMutex_);
+        wake_.wait_until(lock, std::chrono::steady_clock::time_point(std::chrono::nanoseconds(nextNs)),
+                         [this] { return !running_.load(std::memory_order_acquire) || frameSync_.pending(); });
     }
 
     // Leaving: whatever the settings say, the finger comes off and the touchscreen goes back.
@@ -271,8 +311,17 @@ void AimLoop::sendOutput(const AimOutput& output) {
     }
 }
 
-void AimLoop::stepWhileActive(int64_t nowNs) {
+void AimLoop::stepWhileActive(int64_t nowNs, bool answerToFrame) {
     wasActive_ = true;
+    // The picture this step acts on has now been dealt with, whether the step moved anything or not: keeping it pending
+    // would have the loop ask again on every pass and answer the same picture twice.
+    {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        frameSync_.stepped(nowNs);
+    }
+    if (answerToFrame) {
+        logFramePacing(nowNs);
+    }
     const touch::protocol::State state = link_->state();
     if (state == touch::protocol::State::kMerging) {
         if (!wasMerging_) {
@@ -321,9 +370,34 @@ void AimLoop::stepWhileActive(int64_t nowNs) {
     }
 }
 
+/**
+ * Writes now and then how long a picture waited before it was acted on.
+ *
+ * This is the number the whole change is about: the aim used to wait for its own next tick, so every result was acted
+ * on up to one control period late (8 ms), and it was paid on top of the detector's own latency at every frame. Seeing
+ * it in the log is how a run on a phone says whether the loop is now keeping up with the screen or still falling in
+ * behind it. Logged about once a second, never per step: a log line per frame at 30 Hz would cost more than it says.
+ */
+void AimLoop::logFramePacing(int64_t nowNs) {
+    if (loggedFrameLags_ < kFrameLagSamples) {
+        ++loggedFrameLags_;
+        if (loggedFrameLags_ < kFrameLagSamples) {
+            return;
+        }
+        LOGI("Aim steps follow the picture: %llu steps taken on a finished frame, %.2f ms behind it on average",
+             static_cast<unsigned long long>(frameSteps_.load(std::memory_order_relaxed)),
+             frameSync_.lastLagNs() * 1e-6f);
+        return;
+    }
+    if (nowNs - lastFrameLagLogNs_ >= kFrameLagLogNs) {
+        lastFrameLagLogNs_ = nowNs;
+        LOGI("Aim is answering finished frames %.2f ms after they are ready (%llu steps on a frame so far)",
+             frameSync_.lastLagNs() * 1e-6f, static_cast<unsigned long long>(frameSteps_.load(std::memory_order_relaxed)));
+    }
+}
+
 /** Writes a log line when the helper changes state or the assist finger goes down or up. */
-void AimLoop::logChanges(touch::protocol::State state) {
-    if (state != loggedState_) {
+void AimLoop::logChanges(touch::protocol::State state) {    if (state != loggedState_) {
         LOGI("Touch helper state %d -> %d (reason %d)", static_cast<int>(loggedState_), static_cast<int>(state),
              static_cast<int>(link_->reason()));
         loggedState_ = state;

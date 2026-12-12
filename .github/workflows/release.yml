@@ -110,18 +110,6 @@ jobs:
             sed "s/{{VERSION}}/${VERSION}/g" .github/release-footer.md
           } >> release_notes.md
 
-          # A changelog entry only means "release this" when gradle.properties says the same version.
-          # Every other CHANGELOG edit — a new Unreleased section, a note added to an old version — would
-          # otherwise reach the build job and fail its hard assert, which turns an ordinary documentation
-          # commit into a red run. The assert stays there as the last line of defence; this is the gate
-          # that keeps it from being hit by things that were never a release.
-          GRADLE_VERSION=$(grep -E '^aimbuddy\.versionName=' gradle.properties | head -n1 | cut -d'=' -f2-)
-          if [ "${GRADLE_VERSION}" != "${VERSION}" ]; then
-            echo "::notice::CHANGELOG's top version is ${VERSION} but gradle.properties says ${GRADLE_VERSION}; nothing to release."
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           # Emit outputs. Multiline release notes use the GH Actions heredoc trick.
           {
             echo "version=${VERSION}"

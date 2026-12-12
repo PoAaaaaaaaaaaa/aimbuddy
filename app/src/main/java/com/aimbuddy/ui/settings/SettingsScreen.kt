@@ -319,14 +319,6 @@ private fun AimGroup(settings: SettingsView, actions: SettingsActions) {
         }
         row {
             SegmentedRow(
-                title = stringResource(R.string.s_prefer),
-                options = listOf(stringResource(R.string.s_nearest), stringResource(R.string.s_largest), stringResource(R.string.s_certain)),
-                selected = settings.int("aimPriority", 0).coerceIn(0, 2),
-                onSelect = { actions.set("aimPriority", it.toString()) },
-            )
-        }
-        row {
-            SegmentedRow(
                 title = stringResource(R.string.s_after_landing),
                 options = listOf(stringResource(R.string.s_keep_following), stringResource(R.string.s_one_correction)),
                 selected = settings.int("aimAfterLanding", 0).coerceIn(0, 1),
@@ -334,11 +326,14 @@ private fun AimGroup(settings: SettingsView, actions: SettingsActions) {
             )
         }
         row {
-            SegmentedRow(
-                title = stringResource(R.string.s_switching),
-                options = listOf(stringResource(R.string.s_sticky), stringResource(R.string.s_balanced), stringResource(R.string.s_quick)),
-                selected = settings.int("aimSwitching", 1).coerceIn(0, 2),
-                onSelect = { actions.set("aimSwitching", it.toString()) },
+            // Which target to take is no longer a choice: the controller decides it from the distance to the crosshair,
+            // how sure the detector is, how many times each box has been seen, and how large it is on screen — none of
+            // which the player can see. A row is kept here to say so, because a setting that quietly disappears reads
+            // as a setting that was lost.
+            ListRow(
+                title = stringResource(R.string.s_target_pick),
+                subtitle = stringResource(R.string.s_target_pick_hint),
+                trailing = { RowValue(stringResource(R.string.s_target_pick_auto)) },
             )
         }
         row {

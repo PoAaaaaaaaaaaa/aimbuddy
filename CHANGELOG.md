@@ -4,6 +4,76 @@ All notable changes to AimBuddy. Format inspired by [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added — the aim steps when the picture does
+
+The aim loop ran `AimController` on its own clock, 125 steps a second, and read whatever the tracker happened to hold at
+that instant. A result the detector finished 1 ms after a step waited the other 7 ms for the next one: on average half a
+control period of every result's life was spent asleep, on top of the detector's own latency, at every frame. It is worst
+exactly where it is felt most — the first step after a target appears, which is when the reaction that makes the aim look
+like a hand is paid.
+
+`core/frame_sync.h` and the pipeline now decide when a step is worth taking. Every finished result is numbered
+(`DetectionBatch::sequence`) and announced through `DetectionPipeline::setFrameSink`, which wakes the aim loop's sleep;
+everything else about its cadence is unchanged, so the PID still sees even steps. The loop acts on a new result once —
+two results of one picture are one picture — never within 2 ms of the last step, and never on a result already older than
+40 ms, because a picture acted on *at once* after a stall is worse than one acted on at the next tick with its real age.
+
+`AimLoop::Stats::frameLagMs` and `frameSteps` report how long a picture waited and how many steps answered one, and a log
+line writes them about once a second. That is what a run on a phone can be judged by.
+
+### Added — the floating button is the player's picture, and it follows the hand
+
+The button was a round monogram in a corner it had been left in. It is now the image the player supplied
+(`res/drawable-nodpi/overlay_bubble.png`), it opens at the **centre** of the screen, and it moves with the way the device
+is held:
+
+- past about 6° of roll it **turns towards the eye**, by a little over half the roll, capped at 32°;
+- it **slides away from the lowered side** — the side the hand holding the phone is on — towards the middle of the
+  screen, by up to 16% of the screen's shorter side, always kept whole on screen;
+- below 6° nothing happens, because that is how differently two people hold the same phone; the correction fades in
+  between 6° and 26°, so there is no jump at the threshold.
+
+The geometry is `core/overlay_lean.h`, which is pure arithmetic with eight tests; `BubblePlacement` in Kotlin mirrors it
+so the window can be moved without a JNI call per display frame, and a unit test pins the constants together. The device
+is read by `TiltReader`, which fuses the accelerometer with the gyroscope where there is one — the accelerometer alone is
+shaken by several degrees by the thumb dragging the button — and is registered only while the button is on screen.
+
+`StaticBubbleView` is gone; `LeanBubbleView` draws the picture. A drag still moves the button and a hold still stops the
+assist.
+
+### Changed — the target is chosen by the app, from what it can measure
+
+"Target pick" (nearest / biggest / most certain) and "Switching targets" (sticky / balanced / quick) are gone from both
+the app's settings screen and the in-game menu. Six presets were six ways to be wrong about a decision the player had no
+numbers for: the distance to the crosshair, how sure the detector is, how many times a box has been seen, and how large
+it is on screen.
+
+`targetCost` now ranks candidates as one number — the distance, multiplied by what doubt, inexperience and smallness are
+worth as *shares* of it. The shares are bounded on purpose (0.75, 0.9 and 0.5), so a box the detector is unsure of, or
+one seen once, never outweighs a target that is simply closer.
+
+The switching policy is derived the same way by `switchPolicyFor`: how much closer a rival must be, and for how long,
+comes from how much better it actually is, whether it has been proven, how well the current target is known, and whether
+the crosshair is in the middle of a correction. A rival half as far is taken at once; one only slightly nearer has to
+stay so for longer; one that is barely nearer is not taken at all. `AimSettings::setSwitching` still pins the old numbers
+and still turns the derived policy off, so every existing measurement of the old behaviour remains meaningful.
+
+### Changed — the aim like a hand is scaled by how large the target is
+
+`HumanAim` reacted and flicked the same way whatever it was reaching for. A hand does not: picking a figure forty pixels
+tall out of scenery takes longer than seeing someone filling a quarter of the view, and a thumb does not throw itself as
+far past something it can barely see. The reaction is now up to 45% longer and the flick's overshoot up to 60% smaller
+for a small target, both scaled by the amount the player set, so a distant target is reached for the way a person reaches
+for it.
+
+### Tests
+
+`frame_sync_test.cpp`, `overlay_lean_test.cpp` and `aim_target_pick_test.cpp` are new; 21 new native tests and 9 new
+Kotlin tests. The native suite is 474 tests. The eleven that fail on this machine are the same eleven that failed before
+any of this was written, and all are environmental: nine `screenrecord` tests that need a phone's script environment, one
+touch-ID expectation that differs on-device, and one camera-calibration confidence assertion. Every test selected by
+`aim_`, `human_aim`, `frame_sync`, `overlay_lean` and `target_pick` passes.
+
 ### Fixed — volume up opens the floating menu directly
 
 Volume down hides the floating windows without stopping the run. Volume up restores the windows if needed and opens
